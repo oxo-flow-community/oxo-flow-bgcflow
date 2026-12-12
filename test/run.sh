@@ -23,7 +23,10 @@ echo "==> debug: expanded commands contain no literal {wildcards}"
 "$OXO" debug main.oxoflow 2>&1 | grep -qE '\{(sample|group|config\.)' && { echo "unexpanded wildcards in debug output"; exit 1; } || true
 
 echo "==> branch-flip: run_lsabgc=true shows the 5 lsabgc rules"
-sed -e 's/^run_lsabgc = false/run_lsabgc = true/' main.oxoflow > .tmp.oxoflow
+sed -e 's/^run_lsabgc = false/run_lsabgc = true/' \
+    -e 's/^run_bigscape = false/run_bigscape = true/' \
+    main.oxoflow > .tmp.oxoflow
+grep -q '^run_bigscape = true' .tmp.oxoflow
 trap 'rm -f .tmp.oxoflow /tmp/oxo-dryrun-lsabgc-*.txt' EXIT
 "$OXO" dry-run .tmp.oxoflow --samples first:1 > /tmp/oxo-dryrun-lsabgc-$$.txt 2>&1
 for r in install_lsabgc_db lsabgc_prepare lsabgc_ready lsabgc_prepare_tax lsabgc_autoanalyze; do
