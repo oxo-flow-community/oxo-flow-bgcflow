@@ -36,7 +36,13 @@ trap - EXIT
 rm -f .tmp.oxoflow
 
 echo "==> branch-flip: run_alleleome=true shows the 3 alleleome rules"
-sed -e 's/^run_alleleome = false/run_alleleome = true/' main.oxoflow > .tmp.oxoflow
+# alleleome consumes the roary pangenome (upstream: needs run_roary). From
+# oxo-flow 0.35.0 the planner prunes rules whose upstream is when-gated off,
+# so the prerequisite gate must be flipped too or the branch is invisible.
+sed -e 's/^run_alleleome = false/run_alleleome = true/' \
+    -e 's/^run_roary = false/run_roary = true/' \
+    main.oxoflow > .tmp.oxoflow
+grep -q '^run_roary = true' .tmp.oxoflow
 trap 'rm -f .tmp.oxoflow /tmp/oxo-dryrun-alleleome-*.txt' EXIT
 "$OXO" dry-run .tmp.oxoflow --samples first:1 > /tmp/oxo-dryrun-alleleome-$$.txt 2>&1
 for r in prepare_alleleome prepare_alleleome_fasta alleleome; do
@@ -46,7 +52,12 @@ trap - EXIT
 rm -f .tmp.oxoflow
 
 echo "==> branch-flip: run_ppanggolin=true shows the ppanggolin rules"
-sed -e 's/^run_ppanggolin = false/run_ppanggolin = true/' main.oxoflow > .tmp.oxoflow
+# The ppanggolin_genome_roary chain consumes the roary pangenome (upstream:
+# needs run_roary); flip that prerequisite so the planner keeps the chain.
+sed -e 's/^run_ppanggolin = false/run_ppanggolin = true/' \
+    -e 's/^run_roary = false/run_roary = true/' \
+    main.oxoflow > .tmp.oxoflow
+grep -q '^run_roary = true' .tmp.oxoflow
 trap 'rm -f .tmp.oxoflow /tmp/oxo-dryrun-ppanggolin-*.txt' EXIT
 "$OXO" dry-run .tmp.oxoflow --samples first:1 > /tmp/oxo-dryrun-ppanggolin-$$.txt 2>&1
 for r in ppanggolin_bgc_prep ppanggolin_BGC ppanggolin_genome ppanggolin_genome_spot_modules ppanggolin_genome_roary ppanggolin_genome_roary_spot_modules; do
