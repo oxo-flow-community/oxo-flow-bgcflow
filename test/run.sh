@@ -27,7 +27,7 @@ sed -e 's/^run_lsabgc = false/run_lsabgc = true/' main.oxoflow > .tmp.oxoflow
 trap 'rm -f .tmp.oxoflow /tmp/oxo-dryrun-lsabgc-*.txt' EXIT
 "$OXO" dry-run .tmp.oxoflow --samples first:1 > /tmp/oxo-dryrun-lsabgc-$$.txt 2>&1
 for r in install_lsabgc_db lsabgc_prepare lsabgc_ready lsabgc_prepare_tax lsabgc_autoanalyze; do
-    grep -qE "^[[:space:]]*[0-9]+\. ${r}[[:space:]]+\[(run|RUN)\]" /tmp/oxo-dryrun-lsabgc-$$.txt || { echo "lsabgc branch: expected ${r} scheduled"; exit 1; }
+    grep -qE "^[[:space:]]*[0-9]+\. ${r}[[:space:]]+\[(run|RUN)\]" /tmp/oxo-dryrun-lsabgc-$$.txt || { echo "lsabgc branch: expected ${r} scheduled"; cat /tmp/oxo-dryrun-lsabgc-$$.txt; exit 1; }
 done
 trap - EXIT
 rm -f .tmp.oxoflow
