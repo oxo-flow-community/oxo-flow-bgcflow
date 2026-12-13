@@ -307,7 +307,14 @@ conda = "envs/antismash.yaml"
 [[rules]]
 name = "copy_antismash"
 description = "Symlink antiSMASH results from interim into the project processed directory (upstream copy_antismash)"
-input = ["data/interim/antismash/{config.antismash_version}/{sample}"]
+# oxo-flow links producer -> consumer by exact output path, so the input must
+# be antismash's declared files, not the result directory that contains them
+# (a bare directory input fails with "missing required source inputs").
+input = [
+    "data/interim/antismash/{config.antismash_version}/{sample}/{sample}.gbk",
+    "data/interim/antismash/{config.antismash_version}/{sample}/{sample}.json",
+    "data/interim/antismash/{config.antismash_version}/{sample}/{sample}.zip",
+]
 output = ["data/processed/{group}/antismash/{config.antismash_version}/{sample}"]
 depends_on = ["antismash"]
 log = "logs/antismash/copy_antismash/copy_antismash_{config.antismash_version}-{sample}-{group}.log"
@@ -316,7 +323,7 @@ shell = """
 mkdir -p logs/antismash/copy_antismash
 base_dir=$PWD
 mkdir {output[0]}
-(cd {output[0]} && for item in $(ls $base_dir/{input[0]}); do ln -s $base_dir/{input[0]}/$item $(basename $item); done) 2>> logs/antismash/copy_antismash/copy_antismash_{config.antismash_version}-{sample}-{group}.log
+(cd {output[0]} && for item in $(ls $base_dir/data/interim/antismash/{config.antismash_version}/{sample}); do ln -s $base_dir/data/interim/antismash/{config.antismash_version}/{sample}/$item $(basename $item); done) 2>> logs/antismash/copy_antismash/copy_antismash_{config.antismash_version}-{sample}-{group}.log
 """
 
 [rules.environment]
@@ -391,7 +398,9 @@ expand_inputs = [
 output = [
     "data/interim/bgcs/{config.project}/{config.antismash_version}/input_list.txt",
     "data/interim/bgcs/taxonomy/taxonomy_{config.project}_antismash_{config.antismash_version}.tsv",
-    "data/interim/bgcs/{config.project}/{config.antismash_version}/",
+    # No trailing slash: oxo-flow matches producer -> consumer by byte-exact
+    # path, and copy_log_changes consumes this directory by its slash-less path.
+    "data/interim/bgcs/{config.project}/{config.antismash_version}",
     "data/interim/bgcs/{config.project}/{config.project}_antismash_{config.antismash_version}.csv",
 ]
 depends_on = ["fix_gtdb_taxonomy"]
