@@ -543,9 +543,41 @@ if [ -n "{config.mibig_staged_json}" ]; then
         echo "ERROR: mibig_staged_json contains no JSON files: {config.mibig_staged_json}" &>> logs/bigscape/get_mibig_table.log
         exit 1
     fi
-    mkdir -p resources/mibig/json
-    if ! cp -a "{config.mibig_staged_json}"/. resources/mibig/json/ 2>> logs/bigscape/get_mibig_table.log; then
+    # Copy into a fresh staging directory, then replace the declared output
+    # atomically. Clear any previous json directory (stale JSON from an
+    # earlier run must not merge into the new table) and restore write bits
+    # because staged references are often read-only; --rerun must be safe.
+    STAGED_TMP="resources/mibig/json.staging.$$"
+    if [ -e "$STAGED_TMP" ]; then
+        chmod -R u+rwX "$STAGED_TMP" 2>/dev/null || true
+        rm -r "$STAGED_TMP" 2>/dev/null || true
+    fi
+    if ! mkdir -p "$STAGED_TMP"; then
+        echo "ERROR: failed to create staging directory $STAGED_TMP" &>> logs/bigscape/get_mibig_table.log
+        exit 1
+    fi
+    if ! cp -R "{config.mibig_staged_json}"/. "$STAGED_TMP"/ 2>> logs/bigscape/get_mibig_table.log; then
+        chmod -R u+rwX "$STAGED_TMP" 2>/dev/null || true
+        rm -r "$STAGED_TMP" 2>/dev/null || true
         echo "ERROR: failed to copy pre-staged MIBiG JSON from {config.mibig_staged_json}" &>> logs/bigscape/get_mibig_table.log
+        exit 1
+    fi
+    if ! chmod -R u+rwX "$STAGED_TMP" 2>> logs/bigscape/get_mibig_table.log; then
+        rm -r "$STAGED_TMP" 2>/dev/null || true
+        echo "ERROR: failed to make staged MIBiG copy writable" &>> logs/bigscape/get_mibig_table.log
+        exit 1
+    fi
+    if [ -e resources/mibig/json ] || [ -L resources/mibig/json ]; then
+        chmod -R u+rwX resources/mibig/json 2>/dev/null || true
+        if ! rm -r resources/mibig/json 2>> logs/bigscape/get_mibig_table.log; then
+            rm -r "$STAGED_TMP" 2>/dev/null || true
+            echo "ERROR: failed to clear previous resources/mibig/json" &>> logs/bigscape/get_mibig_table.log
+            exit 1
+        fi
+    fi
+    if ! mv "$STAGED_TMP" resources/mibig/json 2>> logs/bigscape/get_mibig_table.log; then
+        rm -r "$STAGED_TMP" 2>/dev/null || true
+        echo "ERROR: failed to install staged MIBiG JSON directory" &>> logs/bigscape/get_mibig_table.log
         exit 1
     fi
 else
