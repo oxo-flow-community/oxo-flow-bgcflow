@@ -19,6 +19,34 @@ echo "==> dry-run with default config"
 "$OXO" dry-run main.oxoflow --samples first:1 > /tmp/oxo-dryrun-$$.txt 2>&1
 grep -qE "would (execute|run)" /tmp/oxo-dryrun-$$.txt
 
+echo "==> offline/pre-staged gates: skip_antismash_db_setup=true bypasses the download rule"
+# Default path keeps the upstream download rule scheduled and its outputs at
+# the default resources/antismash_db location.
+grep -qE "^[[:space:]]*[0-9]+\. antismash_db_setup[[:space:]]+\[(run|RUN)(:[^]]*)?\]" /tmp/oxo-dryrun-$$.txt || { echo "default plan: expected antismash_db_setup scheduled"; cat /tmp/oxo-dryrun-$$.txt; exit 1; }
+grep -q 'outputs: \["resources/antismash_db/as-js/0.13", .*"resources/antismash_db/tigrfam"\]' /tmp/oxo-dryrun-$$.txt || { echo "default plan: antismash_db_setup outputs not at resources/antismash_db"; exit 1; }
+"$OXO" dry-run main.oxoflow \
+    --arg skip_antismash_db_setup=true \
+    --arg antismash_db_path=/tmp/bgcflow-staged-antismash-db \
+    --arg mibig_staged_json=/tmp/bgcflow-staged-mibig-json \
+    --arg gtdb_tax_paths=/tmp/bgcflow-staged-gtdb.tsv \
+    --arg gtdb_offline=true > /tmp/oxo-dryrun-offline-$$.txt 2>&1
+grep -qE "^[[:space:]]*[0-9]+\. antismash_db_setup[[:space:]]+\[skip" /tmp/oxo-dryrun-offline-$$.txt || { echo "offline plan: expected antismash_db_setup skipped"; cat /tmp/oxo-dryrun-offline-$$.txt; exit 1; }
+# The skipped rule's outputs follow the configured antismash_db_path (this is
+# what satisfies the antismash consumers' external inputs).
+grep -q 'outputs: \["/tmp/bgcflow-staged-antismash-db/as-js/0.13", .*"/tmp/bgcflow-staged-antismash-db/tigrfam"\]' /tmp/oxo-dryrun-offline-$$.txt || { echo "offline plan: antismash_db_setup outputs not derived from antismash_db_path"; exit 1; }
+for r in antismash_genomes_S1 antismash_genomes_S2 get_mibig_table gtdb_prep_genomes_S1 gtdb_prep_genomes_S2; do
+    grep -qE "^[[:space:]]*[0-9]+\. ${r}[[:space:]]+\[(run|RUN)(:[^]]*)?\]" /tmp/oxo-dryrun-offline-$$.txt || { echo "offline plan: expected ${r} scheduled"; cat /tmp/oxo-dryrun-offline-$$.txt; exit 1; }
+done
+# Anchor on the consumer's antismash_params assignment, not the skipped setup
+# rule's command (which also contains --database <configured path>).
+grep -qE 'antismash_params=.*--database /tmp/bgcflow-staged-antismash-db( |")' /tmp/oxo-dryrun-offline-$$.txt || { echo "offline plan: antismash consumer not expanded with configured antismash_db_path"; exit 1; }
+grep -q "Using pre-staged MIBiG JSON directory: /tmp/bgcflow-staged-mibig-json" /tmp/oxo-dryrun-offline-$$.txt || { echo "offline plan: get_mibig_table not using pre-staged JSON branch"; cat /tmp/oxo-dryrun-offline-$$.txt; exit 1; }
+grep -q "/tmp/bgcflow-staged-gtdb.tsv" /tmp/oxo-dryrun-offline-$$.txt || { echo "offline plan: gtdb_prep not expanded with gtdb_tax_paths"; cat /tmp/oxo-dryrun-offline-$$.txt; exit 1; }
+rm -f /tmp/oxo-dryrun-offline-$$.txt
+
+echo "==> offline/pre-staged MIBiG branch: rerun-safe copy and fail-closed checks"
+OXO="$OXO" bash test/test_offline_mibig.sh
+
 echo "==> debug: expanded commands contain no literal {wildcards}"
 "$OXO" debug main.oxoflow 2>&1 | grep -qE '\{(sample|group|config\.)' && { echo "unexpanded wildcards in debug output"; exit 1; } || true
 

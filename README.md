@@ -60,6 +60,24 @@ into `resources/antismash_db` (several GB), the GTDB
 `bac120_metadata_r220.tsv` fallback table, and the MIBiG JSON 3.1 collection
 into `resources/mibig/`.
 
+**Offline or pre-staged mode** (optional, no network access on first run):
+
+- antiSMASH: stage an already-prepared antiSMASH database (the output of
+  `download-antismash-databases --database-dir <dir>` plus
+  `antismash --database <dir> --prepare-data`) and pass
+  `--arg skip_antismash_db_setup=true --arg antismash_db_path=<dir>`. This
+  skips the `antismash_db_setup` download rule and `antismash` uses the staged
+  database at `antismash_db_path`. The default (`skip_antismash_db_setup=false`,
+  `antismash_db_path=resources/antismash_db`) keeps the upstream download and
+  prepare commands.
+- MIBiG: pass `--arg mibig_staged_json=<dir>` pointing at an extracted
+  `mibig_json_3.1/` directory. Its JSON files are copied into
+  `resources/mibig/json/` and converted to the table; the `wget` download and
+  extraction are skipped. The default (empty) keeps the upstream path.
+- GTDB: pass `--arg gtdb_tax_paths=<tsv> --arg gtdb_offline=true` (or a
+  space-separated list of TSV paths) with a user taxonomy TSV (`user_genome`,
+  `classification` columns); no GTDB API or fallback-table download is needed.
+
 **Compute:** up to 4 CPUs per rule (`prokka`, `antismash`); no explicit
 memory limits in the workflow — antiSMASH is by far the heaviest step. Allow
 several GB of disk for the downloaded resources plus the `data/` output tree.
@@ -88,7 +106,10 @@ Configuration lives in the `[config]` section of `main.oxoflow`: point
 `raw_dir` and `samples_csv` at your data, and tune `antismash_db_path`
 (default `resources/antismash_db`), `antismash_taxon` (default `bacteria`),
 and the GTDB release settings (`gtdb_release`, `gtdb_offline`). antiSMASH
-requires network access on first run to download its databases.
+requires network access on first run to download its databases unless a
+pre-staged database is supplied (`skip_antismash_db_setup` +
+`antismash_db_path`; see Offline or pre-staged mode above); MIBiG likewise
+accepts a pre-staged JSON directory via `mibig_staged_json`.
 
 ## Source
 
@@ -106,7 +127,7 @@ attribution in [NOTICE.md](NOTICE.md).
 | extract_meta_prokka | `extract_meta_prokka` | python 3.9.18, pandas 2.0.3 | identical command |
 | prokka | `prokka` | prokka 1.14.6 | identical command; `--cpus {threads}` (4) |
 | format_gbk | `format_gbk` | python 3.9.18, biopython 1.81 | identical command |
-| antismash_db_setup | `antismash_db_setup` | antiSMASH 7.1.0 | v7 branch, identical command |
+| antismash_db_setup | `antismash_db_setup` | antiSMASH 7.1.0 | v7 branch, identical command; optional `skip_antismash_db_setup=true` skips the download rule and uses a pre-staged prepared DB at `antismash_db_path` (default false = upstream) |
 | antismash | `antismash` | antiSMASH 7.1.0 | v7 branch, identical command incl. reuse-result retry |
 | copy_antismash | `copy_antismash` | bash/coreutils | symlink loop, identical |
 | bgc_count | `bgc_count` | python 3.9.18, biopython 1.81 | identical command |
@@ -116,7 +137,7 @@ attribution in [NOTICE.md](NOTICE.md).
 | copy_log_changes | `copy_log_changes` | bash/coreutils | identical command |
 | antismash_summary | `antismash_summary` | python 3.9.18, pandas 2.0.3 | identical command |
 | fix_gtdb_taxonomy | `fix_gtdb_taxonomy` | python 3.9.18, pandas 2.0.3 | identical command |
-| get_mibig_table | `get_mibig_table` | python 3.9.18, pandas 2.0.3 | identical command |
+| get_mibig_table | `get_mibig_table` | python 3.9.18, pandas 2.0.3 | identical command; optional `mibig_staged_json=<dir>` copies a pre-staged MIBiG JSON directory into `resources/mibig/json` instead of wget/extract (default empty = upstream) |
 | copy_mibig_table | `copy_mibig_table` | bash/coreutils | identical command |
 | csv_to_parquet | `csv_to_parquet` | python 3.9.18, pandas 2.0.3, pyarrow 14.0.2 | identical command |
 | prokka_gbk | `prokka_gbk` | prokka 1.14.6 | `when = config.input_type == 'gbk'`; default copy_custom_fasta/prokka/format_gbk now gate on `'fna'` (upstream resolves the same producer overlap with input-function branching) |

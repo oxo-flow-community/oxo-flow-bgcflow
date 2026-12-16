@@ -27,6 +27,11 @@ input_type = "fna"                     # upstream get_input_location(): fna | gb
 antismash_major = "7"                  # 6 or 7 (selects the v6/v7 rule branches)
 antismash_version = "7.1.0"            # matches envs/antismash.yaml bioconda::antismash=7.1.0
 antismash_db_path = "resources/antismash_db"   # upstream resources_path.antismash_db
+# When true, skip antismash_db_setup and use a pre-staged, already-prepared
+# antiSMASH database directory at antismash_db_path (e.g. staged under
+# BENCH_HOME/refdata and passed with --arg). Default false keeps the upstream
+# download + prepare command unchanged.
+skip_antismash_db_setup = false
 antismash_taxon = "bacteria"           # upstream env var BGCFLOW_ANTISMASH_MODE
 # GTDB taxonomy (upstream rule_parameters.install_gtdbtk + use_gtdb_api)
 gtdb_release = "220.0"                 # GTDB release (e.g. 214.1, 220.0)
@@ -38,6 +43,11 @@ gtdb_tax_paths = "[]"                  # upstream GTDB_PATHS: space-separated us
 # BGCflow housekeeping
 bgcflow_version = "1.1.2"              # upstream __version__ (format_genbank_meta arg)
 mibig_version = "3.1"                  # MIBiG JSON release used by get_mibig_table
+# Optional pre-staged MIBiG JSON directory (contents of mibig_json_<version>/).
+# Empty (default) keeps the upstream wget + extract. When set, the download
+# and extraction are skipped and the staged JSON files are copied into
+# resources/mibig/json/ before scripts/get_mibig_data.py builds the table.
+mibig_staged_json = ""
 bgc_dataset = "data/interim/bgcs/datasets.tsv"
 
 # --- non-default branches (upstream rule_parameters, all false by default) ---
@@ -209,19 +219,20 @@ conda = "envs/bgc_analytics.yaml"
 [[rules]]
 name = "antismash_db_setup"
 description = "Download the antiSMASH databases and prepare them (upstream antismash_db_setup v7)"
+when = "!config.skip_antismash_db_setup"
 output = [
-    "resources/antismash_db/as-js/0.13",
-    "resources/antismash_db/clusterblast",
-    "resources/antismash_db/clustercompare/mibig/3.1",
-    "resources/antismash_db/comparippson/asdb/4.0",
-    "resources/antismash_db/comparippson/mibig/3.1",
-    "resources/antismash_db/knownclusterblast/3.1",
-    "resources/antismash_db/nrps_pks/stachelhaus/1.1",
-    "resources/antismash_db/nrps_pks/svm/2.0",
-    "resources/antismash_db/nrps_pks/transATor/2023.02.23",
-    "resources/antismash_db/pfam/35.0",
-    "resources/antismash_db/resfam",
-    "resources/antismash_db/tigrfam",
+    "{config.antismash_db_path}/as-js/0.13",
+    "{config.antismash_db_path}/clusterblast",
+    "{config.antismash_db_path}/clustercompare/mibig/3.1",
+    "{config.antismash_db_path}/comparippson/asdb/4.0",
+    "{config.antismash_db_path}/comparippson/mibig/3.1",
+    "{config.antismash_db_path}/knownclusterblast/3.1",
+    "{config.antismash_db_path}/nrps_pks/stachelhaus/1.1",
+    "{config.antismash_db_path}/nrps_pks/svm/2.0",
+    "{config.antismash_db_path}/nrps_pks/transATor/2023.02.23",
+    "{config.antismash_db_path}/pfam/35.0",
+    "{config.antismash_db_path}/resfam",
+    "{config.antismash_db_path}/tigrfam",
 ]
 log = "logs/antismash/antismash_db_setup.log"
 tags = ["antismash", "database"]
@@ -521,19 +532,69 @@ tags = ["mibig", "database"]
 shell = """
 mkdir -p logs/bigscape
 
-# Define the MIBiG tar.gz file path
-TAR_GZ_FILE="resources/mibig_json_{config.mibig_version}.tar.gz"
+if [ -n "{config.mibig_staged_json}" ]; then
+    # Pre-staged MIBiG JSON directory: no network access.
+    echo "Using pre-staged MIBiG JSON directory: {config.mibig_staged_json}" &>> logs/bigscape/get_mibig_table.log
+    if [ ! -d "{config.mibig_staged_json}" ]; then
+        echo "ERROR: mibig_staged_json is not a directory: {config.mibig_staged_json}" &>> logs/bigscape/get_mibig_table.log
+        exit 1
+    fi
+    if ! find -L "{config.mibig_staged_json}" -maxdepth 1 -type f -name '*.json' -print -quit | grep -q .; then
+        echo "ERROR: mibig_staged_json contains no JSON files: {config.mibig_staged_json}" &>> logs/bigscape/get_mibig_table.log
+        exit 1
+    fi
+    # Copy into a fresh staging directory, then replace the declared output
+    # atomically. Clear any previous json directory (stale JSON from an
+    # earlier run must not merge into the new table) and restore write bits
+    # because staged references are often read-only; --rerun must be safe.
+    STAGED_TMP="resources/mibig/json.staging.$$"
+    if [ -e "$STAGED_TMP" ]; then
+        chmod -R u+rwX "$STAGED_TMP" 2>/dev/null || true
+        rm -r "$STAGED_TMP" 2>/dev/null || true
+    fi
+    if ! mkdir -p "$STAGED_TMP"; then
+        echo "ERROR: failed to create staging directory $STAGED_TMP" &>> logs/bigscape/get_mibig_table.log
+        exit 1
+    fi
+    if ! cp -R "{config.mibig_staged_json}"/. "$STAGED_TMP"/ 2>> logs/bigscape/get_mibig_table.log; then
+        chmod -R u+rwX "$STAGED_TMP" 2>/dev/null || true
+        rm -r "$STAGED_TMP" 2>/dev/null || true
+        echo "ERROR: failed to copy pre-staged MIBiG JSON from {config.mibig_staged_json}" &>> logs/bigscape/get_mibig_table.log
+        exit 1
+    fi
+    if ! chmod -R u+rwX "$STAGED_TMP" 2>> logs/bigscape/get_mibig_table.log; then
+        rm -r "$STAGED_TMP" 2>/dev/null || true
+        echo "ERROR: failed to make staged MIBiG copy writable" &>> logs/bigscape/get_mibig_table.log
+        exit 1
+    fi
+    if [ -e resources/mibig/json ] || [ -L resources/mibig/json ]; then
+        chmod -R u+rwX resources/mibig/json 2>/dev/null || true
+        if ! rm -r resources/mibig/json 2>> logs/bigscape/get_mibig_table.log; then
+            rm -r "$STAGED_TMP" 2>/dev/null || true
+            echo "ERROR: failed to clear previous resources/mibig/json" &>> logs/bigscape/get_mibig_table.log
+            exit 1
+        fi
+    fi
+    if ! mv "$STAGED_TMP" resources/mibig/json 2>> logs/bigscape/get_mibig_table.log; then
+        rm -r "$STAGED_TMP" 2>/dev/null || true
+        echo "ERROR: failed to install staged MIBiG JSON directory" &>> logs/bigscape/get_mibig_table.log
+        exit 1
+    fi
+else
+    # Define the MIBiG tar.gz file path
+    TAR_GZ_FILE="resources/mibig_json_{config.mibig_version}.tar.gz"
 
-# Check if the tar.gz file exists and remove it if it does
-if [ -f "$TAR_GZ_FILE" ]; then
-    rm "$TAR_GZ_FILE"
+    # Check if the tar.gz file exists and remove it if it does
+    if [ -f "$TAR_GZ_FILE" ]; then
+        rm "$TAR_GZ_FILE"
+    fi
+
+    # Download the tar.gz file
+    (cd resources && wget https://dl.secondarymetabolites.org/mibig/mibig_json_{config.mibig_version}.tar.gz -nc) &>> logs/bigscape/get_mibig_table.log
+
+    # Extract the tar.gz file and organize the contents
+    (cd resources && tar -xvf mibig_json_{config.mibig_version}.tar.gz && mkdir -p mibig && mv mibig_json_{config.mibig_version}/ mibig/json && rm mibig_json_{config.mibig_version}.tar.gz) &>> logs/bigscape/get_mibig_table.log
 fi
-
-# Download the tar.gz file
-(cd resources && wget https://dl.secondarymetabolites.org/mibig/mibig_json_{config.mibig_version}.tar.gz -nc) &>> logs/bigscape/get_mibig_table.log
-
-# Extract the tar.gz file and organize the contents
-(cd resources && tar -xvf mibig_json_{config.mibig_version}.tar.gz && mkdir -p mibig && mv mibig_json_{config.mibig_version}/ mibig/json && rm mibig_json_{config.mibig_version}.tar.gz) &>> logs/bigscape/get_mibig_table.log
 
 # Run the Python script to convert into table
 python scripts/get_mibig_data.py resources/mibig/json/ {output[1]} 2>> logs/bigscape/get_mibig_table.log
