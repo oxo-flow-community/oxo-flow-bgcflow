@@ -149,7 +149,7 @@ class AntismashValidatorTests(unittest.TestCase):
         gbk = Path(root) / "S1.gbk"
         gbk.write_text("LOCUS       S1 10 bp DNA linear UNK 01-JAN-1980\n//\n")
         js = Path(root) / "S1.json"
-        js.write_text(json.dumps({"records": [{"id": "S1"}]}))
+        js.write_text(json.dumps({"records": [{"id": "CM002275", "areas": [], "features": [{"type": "source"}]}]}))
         zp = Path(root) / "S1.zip"
         with zipfile.ZipFile(zp, "w") as handle:
             handle.writestr("S1.gbk", "x")
@@ -171,6 +171,18 @@ class AntismashValidatorTests(unittest.TestCase):
             )
             self.assertNotEqual(proc.returncode, 0)
             self.assertIn("no records", proc.stderr)
+
+            bad_areas = Path(tmp) / "bad_areas.json"
+            bad_areas.write_text('{"records": [{"id": "X", "areas": "not-a-list"}]}')
+            proc = run_script(
+                SCRIPT_DIR / "validate_antismash_outputs.py",
+                "full",
+                gbk,
+                bad_areas,
+                zp,
+            )
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("non-list areas", proc.stderr)
 
             empty_gbk = Path(tmp) / "empty.gbk"
             empty_gbk.write_text("")
