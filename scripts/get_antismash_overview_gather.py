@@ -10,6 +10,46 @@ date_format = "%d/%m %H:%M:%S"
 logging.basicConfig(format=log_format, datefmt=date_format, level=logging.DEBUG)
 
 
+def _change_log_entries(value):
+    """Accept both upstream single-record dicts and multi-record lists."""
+    if isinstance(value, list):
+        return [entry for entry in value if isinstance(entry, dict)]
+    if isinstance(value, dict):
+        return [value]
+    return []
+
+
+def _match_score(bgc_id, key, entry):
+    """Score how well a change-log entry identifies bgc_id (longest wins)."""
+    score = 0
+    for field in ("record_id", "original_id"):
+        value = str(entry.get(field, "") or "")
+        if value and (bgc_id == value or bgc_id in value or value in bgc_id):
+            score = max(score, len(value))
+    symlink_stem = Path(str(entry.get("symlink_path", "") or "")).stem
+    if symlink_stem and (
+        bgc_id == symlink_stem
+        or bgc_id in symlink_stem
+        or symlink_stem in bgc_id
+    ):
+        score = max(score, len(symlink_stem))
+    if key and (bgc_id in key or Path(key).stem in bgc_id):
+        score = max(score, len(Path(key).stem))
+    return score
+
+
+def _select_change_log(bgc_id, genome_mapping):
+    best_score = 0
+    best_entry = None
+    for key, value in genome_mapping.items():
+        for entry in _change_log_entries(value):
+            score = _match_score(bgc_id, key, entry)
+            if score > best_score:
+                best_score = score
+                best_entry = entry
+    return best_entry
+
+
 def correct_bgc_id_overview(overview_file, mapping_file, genome_id=False):
     """
     Use a mapping file to correct bgc_ids
@@ -50,19 +90,18 @@ def correct_bgc_id_overview(overview_file, mapping_file, genome_id=False):
     new_dict = {}
 
     for bgc_id in overview.keys():
-        for m in mapping[genome_id].keys():
-            if bgc_id in m:
-                log_change = mapping[genome_id][m]
-                correct_bgc_id = Path(log_change["symlink_path"]).stem
-                if log_change["record_id"] != log_change["original_id"]:
-                    logging.debug(f"Replacing {bgc_id} to {correct_bgc_id}")
-                    new_dict[correct_bgc_id] = overview[bgc_id]
-                    new_dict[correct_bgc_id]["accession"] = log_change["original_id"]
-                else:
-                    new_dict[correct_bgc_id] = overview[bgc_id]
-                    pass
-                new_dict[correct_bgc_id]["source"] = "bgcflow"
-                new_dict[correct_bgc_id]["gbk_path"] = log_change["target_path"]
+        log_change = _select_change_log(bgc_id, mapping[genome_id])
+        if log_change is not None:
+            correct_bgc_id = Path(log_change["symlink_path"]).stem
+            if log_change["record_id"] != log_change["original_id"]:
+                logging.debug(f"Replacing {bgc_id} to {correct_bgc_id}")
+                new_dict[correct_bgc_id] = overview[bgc_id]
+                new_dict[correct_bgc_id]["accession"] = log_change["original_id"]
+            else:
+                new_dict[correct_bgc_id] = overview[bgc_id]
+                pass
+            new_dict[correct_bgc_id]["source"] = "bgcflow"
+            new_dict[correct_bgc_id]["gbk_path"] = log_change["target_path"]
     logging.info("Done!")
     return new_dict
 

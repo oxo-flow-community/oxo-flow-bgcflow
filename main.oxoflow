@@ -40,6 +40,10 @@ gtdb_release_version = "r220"          # GTDB release id (e.g. r214, r220)
 gtdb_api_base = "https://gtdb-api.ecogenomic.org"
 gtdb_offline = "False"                 # upstream: use_gtdb_api False -> offline mode
 gtdb_tax_paths = "[]"                  # upstream GTDB_PATHS: space-separated user gtdb-tax tsv(s)
+# Optional override for the GTDB metadata fallback table URL. Empty keeps the
+# upstream URL derived from gtdb_release/gtdb_release_major. Tests point this
+# at a local deterministic server.
+gtdb_table_url = ""
 # BGCflow housekeeping
 bgcflow_version = "1.1.2"              # upstream __version__ (format_genbank_meta arg)
 mibig_version = "3.1"                  # MIBiG JSON release used by get_mibig_table
@@ -60,6 +64,11 @@ run_checkm = false
 run_gtdbtk = false
 run_amrfinderplus = false
 run_roary = false
+# Roary fail-closed policy: when true, a zero-exit degenerate run that emits
+# the exact known "Got a sequence without letters" message may write the
+# documented header-only mini-fixture summary plus provenance note. Real
+# failures and unexpected messages always fail the rule.
+roary_allow_degenerate_fallback = false
 run_eggnog = false
 run_gecco = false
 gecco_version = "0.9.10"
@@ -132,20 +141,35 @@ output = ["data/interim/gtdb/{sample}.json"]
 log = "logs/gtdb/gtdb_prep/gtdb_prep-{sample}.log"
 tags = ["taxonomy", "gtdb"]
 shell = """
-mkdir -p logs/gtdb/gtdb_prep
-if python scripts/gtdb_prep.py {sample} {output[0]} '{config.samples_csv}' '{config.gtdb_tax_paths}' R{config.gtdb_release_major} {config.gtdb_offline} {config.gtdb_api_base} 2> logs/gtdb/gtdb_prep/gtdb_prep-{sample}.log; then
-    echo "gtdb_prep.py executed successfully" >> logs/gtdb/gtdb_prep/gtdb_prep-{sample}.log
+set -euo pipefail
+LOG="logs/gtdb/gtdb_prep/gtdb_prep-{sample}.log"
+OUT="{output[0]}"
+TMP="${OUT}.tmp.$$"
+mkdir -p "$(dirname "$LOG")" "$(dirname "$OUT")"
+trap 'rm -f "$TMP"' EXIT
+rm -f "$OUT" "$TMP"
+if python scripts/gtdb_prep.py {sample} "$TMP" '{config.samples_csv}' '{config.gtdb_tax_paths}' R{config.gtdb_release_major} {config.gtdb_offline} {config.gtdb_api_base} 2> "$LOG"; then
+    echo "gtdb_prep.py executed successfully" >> "$LOG"
 else
-    echo "gtdb_prep.py failed, getting dataset from table instead..." >> logs/gtdb/gtdb_prep/gtdb_prep-{sample}.log
-    if [ ! -f resources/gtdb_download/bac120_metadata_r{config.gtdb_release_major}.tsv ]; then
-        echo "Downloading GTDB table from https://data.gtdb.ecogenomic.org/releases/release{config.gtdb_release_major}/{config.gtdb_release}/bac120_metadata_r{config.gtdb_release_major}.tsv.gz" >> logs/gtdb/gtdb_prep/gtdb_prep-{sample}.log
-        mkdir -p resources/gtdb_download/
-        wget -P resources/gtdb_download/ https://data.gtdb.ecogenomic.org/releases/release{config.gtdb_release_major}/{config.gtdb_release}/bac120_metadata_r{config.gtdb_release_major}.tsv.gz -nc 2>> logs/gtdb/gtdb_prep/gtdb_prep-{sample}.log
-        gunzip -c resources/gtdb_download/bac120_metadata_r{config.gtdb_release_major}.tsv.gz > resources/gtdb_download/bac120_metadata_r{config.gtdb_release_major}.tsv 2>> logs/gtdb/gtdb_prep/gtdb_prep-{sample}.log
+    echo "gtdb_prep.py failed, getting dataset from table instead..." >> "$LOG"
+    rm -f "$TMP"
+    GZ_PATH="resources/gtdb_download/bac120_metadata_r{config.gtdb_release_major}.tsv.gz"
+    TSV_PATH="resources/gtdb_download/bac120_metadata_r{config.gtdb_release_major}.tsv"
+    if [ -n "{config.gtdb_table_url}" ]; then
+        TABLE_URL="{config.gtdb_table_url}"
+    else
+        TABLE_URL="https://data.gtdb.ecogenomic.org/releases/release{config.gtdb_release_major}/{config.gtdb_release}/bac120_metadata_r{config.gtdb_release_major}.tsv.gz"
     fi
-    echo "Running gtdb_prep_from_table.py" >> logs/gtdb/gtdb_prep/gtdb_prep-{sample}.log
-    python scripts/gtdb_prep_from_table.py {sample} resources/gtdb_download/bac120_metadata_r{config.gtdb_release_major}.tsv R{config.gtdb_release_major} {output[0]} 2>> logs/gtdb/gtdb_prep/gtdb_prep-{sample}.log
+    mkdir -p resources/gtdb_download
+    echo "Staging GTDB table from $TABLE_URL (lock-protected, atomic)" >> "$LOG"
+    python scripts/download_gtdb_table.py "$TABLE_URL" "$GZ_PATH" "$TSV_PATH" 2>> "$LOG"
+    echo "Running gtdb_prep_from_table.py" >> "$LOG"
+    python scripts/gtdb_prep_from_table.py {sample} "$TSV_PATH" R{config.gtdb_release_major} "$TMP" 2>> "$LOG"
 fi
+[ -s "$TMP" ] || { echo "ERROR: gtdb_prep did not produce a non-empty JSON" >> "$LOG"; exit 1; }
+python -c 'import json,sys; data=json.load(open(sys.argv[1])); assert data.get("genome_id") == sys.argv[2], "genome_id mismatch"' "$TMP" {sample} 2>> "$LOG"
+mv "$TMP" "$OUT"
+trap - EXIT
 """
 
 [rules.environment]
@@ -238,9 +262,9 @@ log = "logs/antismash/antismash_db_setup.log"
 tags = ["antismash", "database"]
 shell = """
 mkdir -p logs/antismash
-download-antismash-databases --database-dir {config.antismash_db_path} &>> logs/antismash/antismash_db_setup.log
+download-antismash-databases --database-dir {config.antismash_db_path} >> logs/antismash/antismash_db_setup.log 2>&1
 antismash --version >> logs/antismash/antismash_db_setup.log
-antismash --database {config.antismash_db_path} --prepare-data &>> logs/antismash/antismash_db_setup.log
+antismash --database {config.antismash_db_path} --prepare-data >> logs/antismash/antismash_db_setup.log 2>&1
 """
 
 [rules.environment]
@@ -260,53 +284,103 @@ depends_on = ["antismash_db_setup"]
 log = "logs/antismash/antismash/{config.antismash_version}/antismash_{config.antismash_version}-{sample}.log"
 tags = ["antismash", "genome-mining"]
 shell = """
-set +e
+set -euo pipefail
+LOG="logs/antismash/antismash/{config.antismash_version}/antismash_{config.antismash_version}-{sample}.log"
+OUT="data/interim/antismash/{config.antismash_version}/{sample}"
+PARENT="$(dirname "$OUT")"
+STAGE="${OUT}.staging.$$"
+WORK_TMP="${PARENT}/.{sample}.work.$$"
+REUSE_TMP="${PARENT}/.{sample}.reuse.$$.json"
+mkdir -p "$(dirname "$LOG")" "$PARENT" "$WORK_TMP"
+trap 'rm -rf "$STAGE" "$WORK_TMP" "$REUSE_TMP"' EXIT
+rm -rf "$STAGE" "$WORK_TMP" "$REUSE_TMP"
+mkdir -p "$STAGE" "$WORK_TMP"
+: >> "$LOG"
 
-mkdir -p logs/antismash/antismash/{config.antismash_version}
-
-# Find the existing JSON output for this strain in the configured version dir
-# (anchored: a stale JSON from a different antismash_version must never be reused)
-latest_json=$(find data/interim/antismash/{config.antismash_version}/{sample} -maxdepth 1 -name "{sample}.json" 2>> logs/antismash/antismash/{config.antismash_version}/antismash_{config.antismash_version}-{sample}.log | sort -V | tail -n 1)
-if [ -n "$latest_json" ]; then
-    # Use existing JSON result as starting point
-    echo "Using existing JSON from $latest_json as starting point..." >> logs/antismash/antismash/{config.antismash_version}/antismash_{config.antismash_version}-{sample}.log
-    antismash_input="--reuse-result $latest_json"
+# Reuse a previous JSON only when it is a valid antiSMASH JSON, and copy it
+# outside the declared output path so a failed rerun cannot leave old outputs
+# behind as apparent successes.
+prior_json="$OUT/{sample}.json"
+reuse_input=""
+if [ -f "$prior_json" ] && python scripts/validate_antismash_outputs.py json "$prior_json" > /dev/null 2>> "$LOG"; then
+    cp "$prior_json" "$REUSE_TMP"
+    reuse_input="$REUSE_TMP"
+    echo "Using existing JSON from $prior_json as starting point..." >> "$LOG"
 else
-    # No existing JSON result found, start AntiSMASH from scratch
-    echo "No existing JSON result found, starting AntiSMASH from scratch..." >> logs/antismash/antismash/{config.antismash_version}/antismash_{config.antismash_version}-{sample}.log
-    antismash_input="{input[0]}"
+    if [ -e "$prior_json" ]; then
+        echo "Existing JSON is invalid or unreadable; starting AntiSMASH from scratch..." >> "$LOG"
+    else
+        echo "No existing JSON result found, starting AntiSMASH from scratch..." >> "$LOG"
+    fi
+fi
+rm -rf "$OUT"
+
+run_antismash() {
+    local label="$1"
+    shift
+    local attempt_log="$WORK_TMP/${label}.log"
+    local attempt_err="$WORK_TMP/${label}.stderr.log"
+    local rc=0
+    : > "$attempt_log"
+    : > "$attempt_err"
+    antismash \
+        --genefinding-tool none \
+        --output-dir "$STAGE" \
+        --database {config.antismash_db_path} \
+        --taxon {config.antismash_taxon} \
+        --cb-knownclusters \
+        --cb-subclusters \
+        --cc-mibig \
+        --clusterhmmer \
+        --tigrfam \
+        --pfam2go \
+        --rre \
+        --asf \
+        --tfbs \
+        -c {threads} \
+        --logfile "$attempt_log" \
+        "$@" 2> "$attempt_err" || rc=$?
+    cat "$attempt_log" >> "$LOG" 2>/dev/null || true
+    cat "$attempt_err" >> "$LOG" 2>/dev/null || true
+    return "$rc"
+}
+
+echo "Running AntiSMASH {config.antismash_taxon} mode..." >> "$LOG"
+rc=0
+if [ -n "$reuse_input" ]; then
+    run_antismash attempt1 --reuse-result "$reuse_input" || rc=$?
+else
+    run_antismash attempt1 "{input[0]}" || rc=$?
 fi
 
-# Store common parameters in a variable
-antismash_params="--genefinding-tool none \
-    --output-dir data/interim/antismash/{config.antismash_version}/{sample} \
-    --database {config.antismash_db_path} \
-    --taxon {config.antismash_taxon} \
-    --cb-knownclusters \
-    --cb-subclusters \
-    --cc-mibig \
-    --clusterhmmer \
-    --tigrfam \
-    --pfam2go \
-    --rre \
-    --asf \
-    --tfbs \
-    -c {threads} \
-    --logfile logs/antismash/antismash/{config.antismash_version}/antismash_{config.antismash_version}-{sample}.log"
-
-# Run AntiSMASH
-echo "Running AntiSMASH {config.antismash_taxon} mode..." >> logs/antismash/antismash/{config.antismash_version}/antismash_{config.antismash_version}-{sample}.log
-antismash $antismash_params $antismash_input 2>> logs/antismash/antismash/{config.antismash_version}/antismash_{config.antismash_version}-{sample}.log
-
-# Check if the run failed due to changed detection results or changed protocluster types
-if grep -q -e "ValueError: Detection results have changed. No results can be reused" \
-        -e "RuntimeError: Protocluster types supported by HMM detection have changed, all results invalid" \
-        logs/antismash/antismash/{config.antismash_version}/antismash_{config.antismash_version}-{sample}.log
-then
-    # Use genbank input instead
-    echo "Previous JSON result is invalid, starting AntiSMASH from scratch..." >> logs/antismash/antismash/{config.antismash_version}/antismash_{config.antismash_version}-{sample}.log
-    antismash $antismash_params {input[0]} 2>> logs/antismash/antismash/{config.antismash_version}/antismash_{config.antismash_version}-{sample}.log
+if [ "$rc" -eq 0 ]; then
+    echo "AntiSMASH attempt 1 succeeded (exit 0)" >> "$LOG"
+else
+    if [ -n "$reuse_input" ] && grep -q -e "ValueError: Detection results have changed. No results can be reused" \
+            -e "RuntimeError: Protocluster types supported by HMM detection have changed, all results invalid" \
+            "$WORK_TMP/attempt1.log" "$WORK_TMP/attempt1.stderr.log"; then
+        echo "Previous JSON result is invalid, starting AntiSMASH from scratch..." >> "$LOG"
+        rm -rf "$STAGE"
+        mkdir -p "$STAGE"
+        rc2=0
+        run_antismash attempt2 "{input[0]}" || rc2=$?
+        if [ "$rc2" -ne 0 ]; then
+            echo "ERROR: antiSMASH fresh retry failed with exit $rc2" >> "$LOG"
+            exit "$rc2"
+        fi
+    else
+        echo "ERROR: antiSMASH failed with exit $rc (no documented reuse error)" >> "$LOG"
+        exit "$rc"
+    fi
 fi
+
+python scripts/validate_antismash_outputs.py full \
+    "$STAGE/{sample}.gbk" "$STAGE/{sample}.json" "$STAGE/{sample}.zip" >> "$LOG" 2>&1
+rm -rf "$OUT"
+mv "$STAGE" "$OUT"
+rm -rf "$WORK_TMP"
+rm -f "$REUSE_TMP"
+trap - EXIT
 """
 
 [rules.resources]
@@ -331,10 +405,45 @@ depends_on = ["antismash"]
 log = "logs/antismash/copy_antismash/copy_antismash_{config.antismash_version}-{sample}-{group}.log"
 tags = ["antismash"]
 shell = """
-mkdir -p logs/antismash/copy_antismash
-base_dir=$PWD
-mkdir {output[0]}
-(cd {output[0]} && for item in $(ls $base_dir/data/interim/antismash/{config.antismash_version}/{sample}); do ln -s $base_dir/data/interim/antismash/{config.antismash_version}/{sample}/$item $(basename $item); done) 2>> logs/antismash/copy_antismash/copy_antismash_{config.antismash_version}-{sample}-{group}.log
+set -euo pipefail
+LOG="logs/antismash/copy_antismash/copy_antismash_{config.antismash_version}-{sample}-{group}.log"
+mkdir -p "$(dirname "$LOG")"
+: >> "$LOG"
+SRC="data/interim/antismash/{config.antismash_version}/{sample}"
+OUT="{output[0]}"
+PARENT="$(dirname "$OUT")"
+STAGE="${OUT}.staging.$$"
+mkdir -p "$PARENT"
+trap 'rm -rf "$STAGE"' EXIT
+rm -rf "$STAGE" "$OUT"
+mkdir -p "$STAGE"
+shopt -s nullglob
+items=("$SRC"/*)
+if [ "${#items[@]}" -eq 0 ]; then
+    echo "ERROR: no antiSMASH files under $SRC" >> "$LOG"
+    exit 1
+fi
+SRC_ABS="$(cd "$SRC" && pwd)"
+for item in "${items[@]}"; do
+    name="$(basename "$item")"
+    ln -s "$SRC_ABS/$name" "$STAGE/$name" 2>> "$LOG"
+done
+for link in "$STAGE"/*; do
+    if [ ! -L "$link" ] || [ ! -e "$link" ]; then
+        echo "ERROR: invalid or dangling symlink: $link" >> "$LOG"
+        exit 1
+    fi
+done
+for required in "{sample}.gbk" "{sample}.json" "{sample}.zip"; do
+    if [ ! -L "$STAGE/$required" ] || [ ! -e "$STAGE/$required" ]; then
+        echo "ERROR: required antiSMASH link missing or dangling: $required" >> "$LOG"
+        exit 1
+    fi
+done
+rm -rf "$OUT"
+mv "$STAGE" "$OUT"
+trap - EXIT
+echo "Linked ${#items[@]} antiSMASH item(s) into $OUT" >> "$LOG"
 """
 
 [rules.environment]
@@ -387,13 +496,21 @@ output = ["data/processed/{config.project}/tables/df_gtdb_meta.csv"]
 log = "logs/gtdb/fix_gtdb_taxonomy/fix_gtdb_taxonomy-{config.project}.log"
 tags = ["taxonomy", "gtdb"]
 shell = """
-mkdir -p logs/gtdb/fix_gtdb_taxonomy
-TMPDIR="data/interim/tmp/{config.project}"
-mkdir -p $TMPDIR
-INPUT_JSON="$TMPDIR/df_gtdb.txt"
-echo '{input}' > $INPUT_JSON
-python scripts/fix_gtdb_taxonomy.py $INPUT_JSON {output[0]} 2> logs/gtdb/fix_gtdb_taxonomy/fix_gtdb_taxonomy-{config.project}.log
-rm $INPUT_JSON
+set -euo pipefail
+LOG="logs/gtdb/fix_gtdb_taxonomy/fix_gtdb_taxonomy-{config.project}.log"
+OUT="{output[0]}"
+OUT_TMP="${OUT}.tmp.$$"
+WORK_DIR="data/interim/tmp/{config.project}"
+INPUT_JSON="$WORK_DIR/df_gtdb.$$.txt"
+mkdir -p "$(dirname "$LOG")" "$(dirname "$OUT")" "$WORK_DIR"
+trap 'rm -f "$INPUT_JSON" "$OUT_TMP"' EXIT
+rm -f "$OUT" "$OUT_TMP"
+echo '{input}' > "$INPUT_JSON"
+python scripts/fix_gtdb_taxonomy.py "$INPUT_JSON" "$OUT_TMP" 2> "$LOG"
+[ -s "$OUT_TMP" ] || { echo "ERROR: fix_gtdb_taxonomy produced no output" >> "$LOG"; exit 1; }
+mv "$OUT_TMP" "$OUT"
+trap - EXIT
+rm -f "$INPUT_JSON"
 """
 
 [rules.environment]
@@ -418,29 +535,75 @@ depends_on = ["fix_gtdb_taxonomy"]
 log = "logs/bgcs/downstream_bgc_prep/{config.project}/downstream_bgc_prep-{config.antismash_version}.log"
 tags = ["bgc", "comparison"]
 shell = """
-mkdir -p logs/bgcs/downstream_bgc_prep/{config.project}
-echo "Preparing BGCs for {config.project} downstream analysis..." >> logs/bgcs/downstream_bgc_prep/{config.project}/downstream_bgc_prep-{config.antismash_version}.log
+set -euo pipefail
+LOG="logs/bgcs/downstream_bgc_prep/{config.project}/downstream_bgc_prep-{config.antismash_version}.log"
+STAGE_ROOT="data/interim/bgcs/{config.project}"
+VERSION_DIR="$STAGE_ROOT/{config.antismash_version}"
+STAGE_DIR="$STAGE_ROOT/.{config.antismash_version}.staging.$$"
+LIST_TMP="$STAGE_ROOT/.input_list.$$.txt"
+TAX_OUT="data/interim/bgcs/taxonomy/taxonomy_{config.project}_antismash_{config.antismash_version}.tsv"
+TAX_TMP="${TAX_OUT}.tmp.$$"
+MAP_OUT="$STAGE_ROOT/{config.project}_antismash_{config.antismash_version}.csv"
+MAP_TMP="${MAP_OUT}.tmp.$$"
+mkdir -p "$(dirname "$LOG")" "$STAGE_ROOT" "$(dirname "$TAX_OUT")" "$(dirname "$MAP_OUT")"
+cleanup() { rm -rf "$STAGE_DIR" "$LIST_TMP" "$TAX_TMP" "$MAP_TMP"; }
+trap cleanup EXIT
+rm -rf "$VERSION_DIR" "$STAGE_DIR"
+rm -f "$TAX_OUT" "$MAP_OUT" "$LIST_TMP" "$TAX_TMP" "$MAP_TMP"
+mkdir -p "$STAGE_DIR"
+echo "Preparing BGCs for {config.project} downstream analysis..." >> "$LOG"
 
-echo "Step 1. Generate symlink for each regions in genomes in dataset" >> logs/bgcs/downstream_bgc_prep/{config.project}/downstream_bgc_prep-{config.antismash_version}.log
-echo {input} | tr ' ' '\\n' >> {output[0]} 2>> logs/bgcs/downstream_bgc_prep/{config.project}/downstream_bgc_prep-{config.antismash_version}.log
-find data/interim/antismash/{config.antismash_version} -name "*.region*.gbk" | sort >> {output[0]} 2>> logs/bgcs/downstream_bgc_prep/{config.project}/downstream_bgc_prep-{config.antismash_version}.log
-python scripts/bgc_downstream_prep_selection.py {output[0]} {output[2]} 2>> logs/bgcs/downstream_bgc_prep/{config.project}/downstream_bgc_prep-{config.antismash_version}.log
-
-echo "Step 2. Generate taxonomic information for dataset" >> logs/bgcs/downstream_bgc_prep/{config.project}/downstream_bgc_prep-{config.antismash_version}.log
-python scripts/bigslice_prep.py data/processed/{config.project}/tables/df_gtdb_meta.csv {output[1]} 2>> logs/bgcs/downstream_bgc_prep/{config.project}/downstream_bgc_prep-{config.antismash_version}.log
-# append new dataset information
-## check if previous dataset exists
-if [[ -s {config.bgc_dataset} ]]
-then
-    echo "Previous dataset detected, appending dataset information for {config.project}..." >> logs/bgcs/downstream_bgc_prep/{config.project}/downstream_bgc_prep-{config.antismash_version}.log
-    printf '%s_antismash_%s\\t%s_antismash_%s\\ttaxonomy/taxonomy_%s_antismash_%s.tsv\\t%s\\n' "{config.project}" "{config.antismash_version}" "{config.project}" "{config.antismash_version}" "{config.project}" "{config.antismash_version}" "{config.project}" >> {config.bgc_dataset} 2>> logs/bgcs/downstream_bgc_prep/{config.project}/downstream_bgc_prep-{config.antismash_version}.log
-else
-    echo "No previous dataset detected, generating dataset information for {config.project}..." >> logs/bgcs/downstream_bgc_prep/{config.project}/downstream_bgc_prep-{config.antismash_version}.log
-    echo -e '# Dataset name\\tPath to folder\\tPath to taxonomy\\tDescription' > {config.bgc_dataset} 2>> logs/bgcs/downstream_bgc_prep/{config.project}/downstream_bgc_prep-{config.antismash_version}.log
-    printf '%s_antismash_%s\\t%s_antismash_%s\\ttaxonomy/taxonomy_%s_antismash_%s.tsv\\t%s\\n' "{config.project}" "{config.antismash_version}" "{config.project}" "{config.antismash_version}" "{config.project}" "{config.antismash_version}" "{config.project}" >> {config.bgc_dataset} 2>> logs/bgcs/downstream_bgc_prep/{config.project}/downstream_bgc_prep-{config.antismash_version}.log
+echo "Step 1. Generate symlink for each regions in genomes in dataset" >> "$LOG"
+{
+    for gbk in {input}; do
+        printf '%s\\n' "$gbk"
+        sample_dir="$(dirname "$gbk")"
+        find "$sample_dir" -maxdepth 1 \\( -type f -o -type l \\) -name "*.region*.gbk" -print
+    done
+} | LC_ALL=C sort -u > "$LIST_TMP"
+if [ ! -s "$LIST_TMP" ]; then
+    echo "ERROR: configured samples produced an empty BGC input list" >> "$LOG"
+    exit 1
 fi
-echo "Step 3. Generate mapping for visualization" >> logs/bgcs/downstream_bgc_prep/{config.project}/downstream_bgc_prep-{config.antismash_version}.log
-python scripts/get_bigscape_mapping.py {output[2]} {output[3]} 2>> logs/bgcs/downstream_bgc_prep/{config.project}/downstream_bgc_prep-{config.antismash_version}.log
+while IFS= read -r f; do
+    if [ ! -s "$f" ]; then
+        echo "ERROR: listed BGC input is missing or empty: $f" >> "$LOG"
+        exit 1
+    fi
+done < "$LIST_TMP"
+python scripts/bgc_downstream_prep_selection.py "$LIST_TMP" "$STAGE_DIR" 2>> "$LOG"
+cp "$LIST_TMP" "$STAGE_DIR/input_list.txt"
+
+echo "Step 2. Generate taxonomic information for dataset" >> "$LOG"
+python scripts/bigslice_prep.py data/processed/{config.project}/tables/df_gtdb_meta.csv "$TAX_TMP" 2>> "$LOG"
+if [ ! -s "$TAX_TMP" ]; then
+    echo "ERROR: taxonomy table was not generated" >> "$LOG"
+    exit 1
+fi
+
+echo "Step 3. Generate mapping for visualization" >> "$LOG"
+python scripts/get_bigscape_mapping.py "$STAGE_DIR" "$MAP_TMP" 2>> "$LOG"
+if [ ! -s "$MAP_TMP" ]; then
+    echo "ERROR: visualization mapping table was not generated" >> "$LOG"
+    exit 1
+fi
+if [[ -s {config.bgc_dataset} ]]; then
+    echo "Updating dataset registry entry for {config.project}..." >> "$LOG"
+else
+    echo "No previous dataset detected, generating dataset registration for {config.project}..." >> "$LOG"
+fi
+python scripts/register_bgc_dataset.py \\
+    "{config.bgc_dataset}" \\
+    "{config.project}_antismash_{config.antismash_version}" \\
+    "{config.project}_antismash_{config.antismash_version}" \\
+    "taxonomy/taxonomy_{config.project}_antismash_{config.antismash_version}.tsv" \\
+    "{config.project}" 2>> "$LOG"
+mv "$TAX_TMP" "$TAX_OUT"
+mv "$MAP_TMP" "$MAP_OUT"
+mv "$STAGE_DIR" "$VERSION_DIR"
+trap - EXIT
+rm -f "$LIST_TMP"
+echo "Downstream BGC preparation complete" >> "$LOG"
 """
 
 [rules.environment]
@@ -458,14 +621,22 @@ depends_on = ["downstream_bgc_prep"]
 log = "logs/bgc_analytics/antismash_overview_gather-{config.antismash_version}-{config.project}.log"
 tags = ["bgc", "comparison"]
 shell = """
-mkdir -p logs/bgc_analytics
-TMPDIR="data/interim/bgcs/{config.project}/tmp/{config.antismash_version}"
-mkdir -p $TMPDIR
-INPUT_JSON="$TMPDIR/df_regions_antismash.txt"
-echo '{input}' > $INPUT_JSON
-python scripts/get_antismash_overview_gather.py \
-    $INPUT_JSON data/interim/bgcs/{config.project}/{config.antismash_version} {output[0]} 2>> logs/bgc_analytics/antismash_overview_gather-{config.antismash_version}-{config.project}.log
-rm $INPUT_JSON
+set -euo pipefail
+LOG="logs/bgc_analytics/antismash_overview_gather-{config.antismash_version}-{config.project}.log"
+OUT="{output[0]}"
+OUT_TMP="${OUT}.tmp.$$"
+WORK_DIR="data/interim/bgcs/{config.project}/tmp/{config.antismash_version}"
+INPUT_JSON="$WORK_DIR/df_regions_antismash.$$.txt"
+mkdir -p "$(dirname "$LOG")" "$(dirname "$OUT")" "$WORK_DIR"
+trap 'rm -f "$INPUT_JSON" "$OUT_TMP"' EXIT
+rm -f "$OUT" "$OUT_TMP"
+echo '{input}' > "$INPUT_JSON"
+python scripts/get_antismash_overview_gather.py \\
+    "$INPUT_JSON" data/interim/bgcs/{config.project}/{config.antismash_version} "$OUT_TMP" 2>> "$LOG"
+[ -s "$OUT_TMP" ] || { echo "ERROR: antismash_overview_gather produced no output" >> "$LOG"; exit 1; }
+mv "$OUT_TMP" "$OUT"
+trap - EXIT
+rm -f "$INPUT_JSON"
 """
 
 [rules.environment]
@@ -480,9 +651,33 @@ depends_on = ["downstream_bgc_prep"]
 log = "logs/bgcs/downstream_bgc_prep/{config.project}/copy_log_changes-{config.antismash_version}.log"
 tags = ["bgc", "comparison"]
 shell = """
-mkdir -p logs/bgcs/downstream_bgc_prep/{config.project}
-mkdir -p {output[0]} 2>> logs/bgcs/downstream_bgc_prep/{config.project}/copy_log_changes-{config.antismash_version}.log
-cp data/interim/bgcs/{config.project}/{config.antismash_version}/*/*-change_log.json {output[0]}/. 2>> logs/bgcs/downstream_bgc_prep/{config.project}/copy_log_changes-{config.antismash_version}.log
+set -euo pipefail
+LOG="logs/bgcs/downstream_bgc_prep/{config.project}/copy_log_changes-{config.antismash_version}.log"
+SRC="data/interim/bgcs/{config.project}/{config.antismash_version}"
+OUT="{output[0]}"
+STAGE="${OUT}.staging.$$"
+mkdir -p "$(dirname "$LOG")" "$(dirname "$OUT")"
+trap 'rm -rf "$STAGE"' EXIT
+rm -rf "$STAGE" "$OUT"
+mkdir -p "$STAGE"
+shopt -s nullglob
+logs=("$SRC"/*/*-change_log.json)
+if [ "${#logs[@]}" -eq 0 ]; then
+    echo "ERROR: no change logs found under $SRC" >> "$LOG"
+    exit 1
+fi
+for f in "${logs[@]}"; do
+    cp "$f" "$STAGE/" 2>> "$LOG"
+done
+for f in "$STAGE"/*-change_log.json; do
+    if [ ! -s "$f" ]; then
+        echo "ERROR: empty change log copied: $f" >> "$LOG"
+        exit 1
+    fi
+done
+mv "$STAGE" "$OUT"
+trap - EXIT
+echo "Copied ${#logs[@]} change log(s) into $OUT" >> "$LOG"
 """
 
 [rules.environment]
@@ -503,13 +698,21 @@ output = ["data/processed/{config.project}/tables/df_antismash_{config.antismash
 log = "logs/bgc_analytics/antismash_summary-{config.antismash_version}-{config.project}.log"
 tags = ["antismash", "summary"]
 shell = """
-mkdir -p logs/bgc_analytics
-TMPDIR="data/interim/tmp/{config.project}/{config.antismash_version}"
-mkdir -p $TMPDIR
-INPUT_JSON="$TMPDIR/df_bgc_counts.txt"
-echo '{input}' > $INPUT_JSON
-python scripts/make_genome_dataset.py $INPUT_JSON '{config.samples_csv}' {output[0]} 2>> logs/bgc_analytics/antismash_summary-{config.antismash_version}-{config.project}.log
-rm $INPUT_JSON
+set -euo pipefail
+LOG="logs/bgc_analytics/antismash_summary-{config.antismash_version}-{config.project}.log"
+OUT="{output[0]}"
+OUT_TMP="${OUT}.tmp.$$"
+WORK_DIR="data/interim/tmp/{config.project}/{config.antismash_version}"
+INPUT_JSON="$WORK_DIR/df_bgc_counts.$$.txt"
+mkdir -p "$(dirname "$LOG")" "$(dirname "$OUT")" "$WORK_DIR"
+trap 'rm -f "$INPUT_JSON" "$OUT_TMP"' EXIT
+rm -f "$OUT" "$OUT_TMP"
+echo '{input}' > "$INPUT_JSON"
+python scripts/make_genome_dataset.py "$INPUT_JSON" '{config.samples_csv}' "$OUT_TMP" 2>> "$LOG"
+[ -s "$OUT_TMP" ] || { echo "ERROR: antismash_summary produced no output" >> "$LOG"; exit 1; }
+mv "$OUT_TMP" "$OUT"
+trap - EXIT
+rm -f "$INPUT_JSON"
 """
 
 [rules.environment]
@@ -530,74 +733,123 @@ output = [
 log = "logs/bigscape/get_mibig_table.log"
 tags = ["mibig", "database"]
 shell = """
-mkdir -p logs/bigscape
+set -euo pipefail
+LOG="logs/bigscape/get_mibig_table.log"
+mkdir -p logs/bigscape resources/mibig
+: >> "$LOG"
+# Fail closed: remove declared outputs from any previous run before doing work.
+rm -rf resources/mibig/json
+rm -f {output[1]}
+
+STAGED_TMP=""
+TAR_GZ_FILE=""
+cleanup_staging() {
+    if [ -n "$STAGED_TMP" ] && [ -e "$STAGED_TMP" ]; then
+        chmod -R u+rwX "$STAGED_TMP" 2>/dev/null || true
+        rm -rf "$STAGED_TMP" 2>/dev/null || true
+    fi
+    if [ -n "$TAR_GZ_FILE" ]; then
+        rm -f "$TAR_GZ_FILE" 2>/dev/null || true
+    fi
+}
+trap cleanup_staging EXIT
 
 if [ -n "{config.mibig_staged_json}" ]; then
     # Pre-staged MIBiG JSON directory: no network access.
-    echo "Using pre-staged MIBiG JSON directory: {config.mibig_staged_json}" &>> logs/bigscape/get_mibig_table.log
+    echo "Using pre-staged MIBiG JSON directory: {config.mibig_staged_json}" >> "$LOG" 2>&1
     if [ ! -d "{config.mibig_staged_json}" ]; then
-        echo "ERROR: mibig_staged_json is not a directory: {config.mibig_staged_json}" &>> logs/bigscape/get_mibig_table.log
+        echo "ERROR: mibig_staged_json is not a directory: {config.mibig_staged_json}" >> "$LOG" 2>&1
         exit 1
     fi
     if ! find -L "{config.mibig_staged_json}" -maxdepth 1 -type f -name '*.json' -print -quit | grep -q .; then
-        echo "ERROR: mibig_staged_json contains no JSON files: {config.mibig_staged_json}" &>> logs/bigscape/get_mibig_table.log
+        echo "ERROR: mibig_staged_json contains no JSON files: {config.mibig_staged_json}" >> "$LOG" 2>&1
         exit 1
     fi
     # Copy into a fresh staging directory, then replace the declared output
-    # atomically. Clear any previous json directory (stale JSON from an
-    # earlier run must not merge into the new table) and restore write bits
-    # because staged references are often read-only; --rerun must be safe.
+    # atomically. Restore write bits because staged references are often
+    # read-only; --rerun must be safe.
     STAGED_TMP="resources/mibig/json.staging.$$"
     if [ -e "$STAGED_TMP" ]; then
         chmod -R u+rwX "$STAGED_TMP" 2>/dev/null || true
-        rm -r "$STAGED_TMP" 2>/dev/null || true
+        rm -rf "$STAGED_TMP" 2>/dev/null || true
     fi
     if ! mkdir -p "$STAGED_TMP"; then
-        echo "ERROR: failed to create staging directory $STAGED_TMP" &>> logs/bigscape/get_mibig_table.log
+        echo "ERROR: failed to create staging directory $STAGED_TMP" >> "$LOG" 2>&1
         exit 1
     fi
-    if ! cp -R "{config.mibig_staged_json}"/. "$STAGED_TMP"/ 2>> logs/bigscape/get_mibig_table.log; then
-        chmod -R u+rwX "$STAGED_TMP" 2>/dev/null || true
-        rm -r "$STAGED_TMP" 2>/dev/null || true
-        echo "ERROR: failed to copy pre-staged MIBiG JSON from {config.mibig_staged_json}" &>> logs/bigscape/get_mibig_table.log
+    if ! cp -R "{config.mibig_staged_json}"/. "$STAGED_TMP"/ 2>> "$LOG"; then
+        echo "ERROR: failed to copy pre-staged MIBiG JSON from {config.mibig_staged_json}" >> "$LOG" 2>&1
         exit 1
     fi
-    if ! chmod -R u+rwX "$STAGED_TMP" 2>> logs/bigscape/get_mibig_table.log; then
-        rm -r "$STAGED_TMP" 2>/dev/null || true
-        echo "ERROR: failed to make staged MIBiG copy writable" &>> logs/bigscape/get_mibig_table.log
+    if ! chmod -R u+rwX "$STAGED_TMP" 2>> "$LOG"; then
+        echo "ERROR: failed to make staged MIBiG copy writable" >> "$LOG" 2>&1
         exit 1
     fi
-    if [ -e resources/mibig/json ] || [ -L resources/mibig/json ]; then
-        chmod -R u+rwX resources/mibig/json 2>/dev/null || true
-        if ! rm -r resources/mibig/json 2>> logs/bigscape/get_mibig_table.log; then
-            rm -r "$STAGED_TMP" 2>/dev/null || true
-            echo "ERROR: failed to clear previous resources/mibig/json" &>> logs/bigscape/get_mibig_table.log
-            exit 1
-        fi
-    fi
-    if ! mv "$STAGED_TMP" resources/mibig/json 2>> logs/bigscape/get_mibig_table.log; then
-        rm -r "$STAGED_TMP" 2>/dev/null || true
-        echo "ERROR: failed to install staged MIBiG JSON directory" &>> logs/bigscape/get_mibig_table.log
+    if ! find -L "$STAGED_TMP" -maxdepth 1 -type f -name '*.json' -print -quit | grep -q .; then
+        echo "ERROR: staged MIBiG copy contains no JSON files" >> "$LOG" 2>&1
         exit 1
     fi
+    if ! mv "$STAGED_TMP" resources/mibig/json 2>> "$LOG"; then
+        echo "ERROR: failed to install staged MIBiG JSON directory" >> "$LOG" 2>&1
+        exit 1
+    fi
+    STAGED_TMP=""
 else
-    # Define the MIBiG tar.gz file path
+    # Default upstream download branch: download to a fresh file, extract
+    # into a private staging directory, validate, then replace the declared
+    # output atomically (never relying on upstream `mv` into an existing dir).
     TAR_GZ_FILE="resources/mibig_json_{config.mibig_version}.tar.gz"
-
-    # Check if the tar.gz file exists and remove it if it does
-    if [ -f "$TAR_GZ_FILE" ]; then
-        rm "$TAR_GZ_FILE"
+    STAGED_TMP="resources/mibig/.download.staging.$$"
+    rm -f "$TAR_GZ_FILE"
+    rm -rf "$STAGED_TMP"
+    mkdir -p "$STAGED_TMP"
+    echo "Downloading MIBiG JSON {config.mibig_version}..." >> "$LOG" 2>&1
+    if ! wget -O "$TAR_GZ_FILE" "https://dl.secondarymetabolites.org/mibig/mibig_json_{config.mibig_version}.tar.gz" >> "$LOG" 2>&1; then
+        echo "ERROR: failed to download mibig_json_{config.mibig_version}.tar.gz" >> "$LOG" 2>&1
+        exit 1
     fi
-
-    # Download the tar.gz file
-    (cd resources && wget https://dl.secondarymetabolites.org/mibig/mibig_json_{config.mibig_version}.tar.gz -nc) &>> logs/bigscape/get_mibig_table.log
-
-    # Extract the tar.gz file and organize the contents
-    (cd resources && tar -xvf mibig_json_{config.mibig_version}.tar.gz && mkdir -p mibig && mv mibig_json_{config.mibig_version}/ mibig/json && rm mibig_json_{config.mibig_version}.tar.gz) &>> logs/bigscape/get_mibig_table.log
+    if [ ! -s "$TAR_GZ_FILE" ]; then
+        echo "ERROR: downloaded MIBiG archive is empty" >> "$LOG" 2>&1
+        exit 1
+    fi
+    if ! tar -xvf "$TAR_GZ_FILE" -C "$STAGED_TMP" >> "$LOG" 2>&1; then
+        echo "ERROR: failed to extract MIBiG archive" >> "$LOG" 2>&1
+        exit 1
+    fi
+    EXTRACTED_DIR="$STAGED_TMP/mibig_json_{config.mibig_version}"
+    if [ ! -d "$EXTRACTED_DIR" ]; then
+        echo "ERROR: extracted MIBiG directory missing: $EXTRACTED_DIR" >> "$LOG" 2>&1
+        exit 1
+    fi
+    if ! find "$EXTRACTED_DIR" -maxdepth 1 -type f -name '*.json' -print -quit | grep -q .; then
+        echo "ERROR: extracted MIBiG directory contains no JSON files" >> "$LOG" 2>&1
+        exit 1
+    fi
+    if ! mv "$EXTRACTED_DIR" resources/mibig/json 2>> "$LOG"; then
+        echo "ERROR: failed to install downloaded MIBiG JSON directory" >> "$LOG" 2>&1
+        exit 1
+    fi
+    rm -rf "$STAGED_TMP"
+    STAGED_TMP=""
+    rm -f "$TAR_GZ_FILE"
+    TAR_GZ_FILE=""
 fi
 
 # Run the Python script to convert into table
-python scripts/get_mibig_data.py resources/mibig/json/ {output[1]} 2>> logs/bigscape/get_mibig_table.log
+echo "Converting MIBiG JSON into table..." >> "$LOG" 2>&1
+if ! python scripts/get_mibig_data.py resources/mibig/json/ "{output[1]}" 2>> "$LOG"; then
+    echo "ERROR: get_mibig_data.py failed; removing partial MIBiG outputs" >> "$LOG" 2>&1
+    rm -rf resources/mibig/json
+    rm -f "{output[1]}"
+    exit 1
+fi
+if [ ! -s "{output[1]}" ]; then
+    echo "ERROR: MIBiG table is missing or empty: {output[1]}" >> "$LOG" 2>&1
+    rm -rf resources/mibig/json
+    rm -f "{output[1]}"
+    exit 1
+fi
+trap - EXIT
 """
 
 [rules.environment]
@@ -631,9 +883,22 @@ output = ["data/processed/{config.project}/data_warehouse/tables/df_mibig_bgcs.p
 log = "logs/data_warehouse/{config.project}/convert_to_parquet.log"
 tags = ["data-warehouse"]
 shell = """
-mkdir -p logs/data_warehouse/{config.project}
-python scripts/csv_to_parquet.py data/processed/{config.project} 2>> logs/data_warehouse/{config.project}/convert_to_parquet.log
-touch {output[0]}
+set -euo pipefail
+LOG="logs/data_warehouse/{config.project}/convert_to_parquet.log"
+OUTDIR="data/processed/{config.project}/data_warehouse"
+STAGE="data/processed/{config.project}/.data_warehouse.staging.$$"
+mkdir -p "$(dirname "$LOG")" "$(dirname "$OUTDIR")"
+trap 'rm -rf "$STAGE"' EXIT
+rm -rf "$STAGE" "$OUTDIR"
+mkdir -p "$STAGE"
+python scripts/csv_to_parquet.py data/processed/{config.project} "$STAGE" --require tables/df_mibig_bgcs.parquet 2>> "$LOG"
+if [ ! -s "$STAGE/tables/df_mibig_bgcs.parquet" ]; then
+    echo "ERROR: declared parquet output is missing or empty" >> "$LOG"
+    exit 1
+fi
+mv "$STAGE" "$OUTDIR"
+trap - EXIT
+echo "Validated and installed parquet warehouse in $OUTDIR" >> "$LOG"
 """
 
 [rules.environment]

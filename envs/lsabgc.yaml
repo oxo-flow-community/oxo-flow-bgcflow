@@ -4,7 +4,7 @@ channels:
   - bioconda
   - conda-forge
 dependencies:
-  - python=3.9
+  - python=3.9.19
   - pandas=1.4.2
   - biopython=1.79
   - blast=2.15.0
@@ -28,6 +28,6 @@ dependencies:
   - bioconductor-treeio=1.18.0
   - r-ape=5.7_1
   - r-phytools=1.5_1
-  - pip
+  - pip=25.2
   - pip:
       - setuptools==69.5.1

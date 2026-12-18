@@ -11,6 +11,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Set up Python for runtime script tests
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install lightweight test Python dependencies
+        run: |
+          python -m pip install --disable-pip-version-check \
+            pandas==2.2.3 pyarrow==17.0.0 biopython==1.84 \
+            alive_progress==3.1.5 requests==2.31.0 PyYAML==6.0.2
+
       - name: Install oxo-flow (latest release tarball)
         run: |
           curl -fL -o oxo-flow.tar.gz \

@@ -88,7 +88,7 @@
   "description": "End-to-end biosynthetic gene cluster (BGC) analysis of user-provided bacterial genomes: prokka annotation, antiSMASH 7 secondary-metabolite mining with automated database setup, per-genome BGC counts and overview tables, GTDB taxonomy lookup, MIBiG reference table download, BigSCAPE-compatible comparison preparation (symlinks, taxonomy, dataset registry, visualization mapping), and conversion of all result tables into a parquet data warehouse — ready for downstream comparison and exploration.",
   "installation": {
     "engine": "oxo-flow >= 0.12.0",
-    "toolchain": "conda envs — pinned versions (declared in main.oxoflow: envs/antismash.yaml, envs/prokka.yaml, envs/bgc_analytics.yaml; a few antiSMASH helper packages use unpinned ranges)",
+    "toolchain": "conda envs — direct dependencies pinned to resolved versions across all repo env specs (pip deps pinned to exact versions or immutable VCS refs); default main path uses envs/antismash.yaml, envs/prokka.yaml, envs/bgc_analytics.yaml",
     "requirements": [
       "genome FASTA per genome at {config.raw_dir}/fasta/<genome_id>.fna (raw_dir defaults to test/fixtures/raw; .fna/.fasta/.fa accepted)",
       "sample table config/samples.csv — columns genome_id,source,organism,genus,species,strain",

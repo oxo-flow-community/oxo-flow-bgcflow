@@ -4,10 +4,10 @@ channels:
   - conda-forge
   - anaconda
 dependencies:
-  - python=2.7
+  - python=2.7.15
   - Flask=0.12.2
   - Flask-Mail=0.9.1
-  - Jinja2=2.10
+  - Jinja2=2.10.3
   - MarkupSafe=1.0
   - SQLAlchemy=1.2.5
   - Werkzeug=0.14.1
@@ -30,6 +30,5 @@ dependencies:
   - prodigal=2.6.3
   - mash=2.2.1
   - raxml=8.2.12
-  - wget
-  - unzip
-  - biopython
+  - wget=1.19.5
+  - unzip=6.0

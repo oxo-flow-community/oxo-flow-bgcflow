@@ -4,6 +4,6 @@ channels:
   - bioconda
   - defaults
 dependencies:
-  - mmseqs2
-  - any2fasta
-  - minimap2
+  - mmseqs2=20.ae60e
+  - any2fasta=0.8.1
+  - minimap2=2.31

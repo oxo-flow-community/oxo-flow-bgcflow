@@ -3,9 +3,9 @@ channels:
   - conda-forge
   - bioconda
 dependencies:
-  - python>=3.7
+  - python=3.8.20
   - biopython=1.76
   - psutil=5.7.0
-  - xlsxwriter
-  - sqlite>=3.8.2
+  - xlsxwriter=3.2.0
+  - sqlite=3.55.0
   - eggnog-mapper=2.1.6

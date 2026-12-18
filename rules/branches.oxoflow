@@ -53,13 +53,21 @@ output = ["data/processed/{config.project}/tables/df_seqfu_stats.csv"]
 log = "logs/seqfu/seqfu-{config.project}.log"
 tags = ["qc", "genome"]
 shell = """
-mkdir -p logs/seqfu
-TMPDIR="data/interim/tmp/{config.project}"
-mkdir -p "$TMPDIR"
-INPUT_JSON="$TMPDIR/df_seqfu.txt"
+set -euo pipefail
+LOG="logs/seqfu/seqfu-{config.project}.log"
+OUT="{output[0]}"
+OUT_TMP="${OUT}.tmp.$$"
+WORK_DIR="data/interim/tmp/{config.project}"
+INPUT_JSON="$WORK_DIR/df_seqfu.$$.txt"
+mkdir -p "$(dirname "$LOG")" "$(dirname "$OUT")" "$WORK_DIR"
+trap 'rm -f "$INPUT_JSON" "$OUT_TMP"' EXIT
+rm -f "$OUT" "$OUT_TMP"
 echo '{input}' > "$INPUT_JSON"
-python scripts/make_seqfu_table.py "$INPUT_JSON" {output[0]} &>> {log}
-rm "$INPUT_JSON"
+python scripts/make_seqfu_table.py "$INPUT_JSON" "$OUT_TMP" >> "$LOG" 2>&1
+[ -s "$OUT_TMP" ] || { echo "ERROR: seqfu_combine produced no output" >> "$LOG"; exit 1; }
+mv "$OUT_TMP" "$OUT"
+trap - EXIT
+rm -f "$INPUT_JSON"
 """
 [rules.environment]
 conda = "envs/bgc_analytics.yaml"
@@ -79,12 +87,24 @@ output = [
 log = "logs/mash/mash-triangle-{config.project}.log"
 tags = ["comparison", "genome"]
 shell = """
-mkdir -p logs/mash data/interim/mash/{config.project}
-for fna in {input}
-do
-    echo $fna >> {output[0]}
+set -euo pipefail
+LOG="logs/mash/mash-triangle-{config.project}.log"
+LIST="{output[0]}"
+MATRIX="{output[1]}"
+LIST_TMP="${LIST}.tmp.$$"
+MATRIX_TMP="${MATRIX}.tmp.$$"
+mkdir -p "$(dirname "$LOG")" "$(dirname "$LIST")"
+trap 'rm -f "$LIST_TMP" "$MATRIX_TMP"' EXIT
+rm -f "$LIST" "$MATRIX" "$LIST_TMP" "$MATRIX_TMP"
+for fna in {input}; do
+    printf '%s\\n' "$fna" >> "$LIST_TMP"
 done
-(mash triangle -s 1000 -p {threads} -l {output[0]} >> {output[1]}) 2>> {log}
+[ -s "$LIST_TMP" ] || { echo "ERROR: mash input list is empty" >> "$LOG"; exit 1; }
+mash triangle -s 1000 -p {threads} -l "$LIST_TMP" > "$MATRIX_TMP" 2>> "$LOG"
+[ -s "$MATRIX_TMP" ] || { echo "ERROR: mash triangle produced no matrix" >> "$LOG"; exit 1; }
+mv "$LIST_TMP" "$LIST"
+mv "$MATRIX_TMP" "$MATRIX"
+trap - EXIT
 """
 [rules.environment]
 conda = "envs/mash.yaml"
@@ -120,12 +140,28 @@ output = [
 log = "logs/fastani/fastani-{config.project}.log"
 tags = ["comparison", "genome"]
 shell = """
-mkdir -p logs/fastani data/interim/fastani/{config.project}
-for fna in {input}
-do
-    echo $fna >> {output[0]}
+set -euo pipefail
+LOG="logs/fastani/fastani-{config.project}.log"
+LIST="{output[0]}"
+OUT="{output[1]}"
+MATRIX="{output[2]}"
+LIST_TMP="${LIST}.tmp.$$"
+OUT_TMP="${OUT}.tmp.$$"
+MATRIX_TMP="${MATRIX}.tmp.$$"
+mkdir -p "$(dirname "$LOG")" "$(dirname "$LIST")"
+trap 'rm -f "$LIST_TMP" "$OUT_TMP" "$MATRIX_TMP" "$OUT_TMP.matrix"' EXIT
+rm -f "$LIST" "$OUT" "$MATRIX" "$LIST_TMP" "$OUT_TMP" "$MATRIX_TMP" "$OUT_TMP.matrix"
+for fna in {input}; do
+    printf '%s\\n' "$fna" >> "$LIST_TMP"
 done
-fastANI --ql {output[0]} --rl {output[0]} -t {threads} --matrix -o {output[1]} 2>> {log}
+[ -s "$LIST_TMP" ] || { echo "ERROR: fastANI input list is empty" >> "$LOG"; exit 1; }
+fastANI --ql "$LIST_TMP" --rl "$LIST_TMP" -t {threads} --matrix -o "$OUT_TMP" 2>> "$LOG"
+[ -s "$OUT_TMP" ] || { echo "ERROR: fastANI produced no output table" >> "$LOG"; exit 1; }
+[ -s "$OUT_TMP.matrix" ] || { echo "ERROR: fastANI produced no matrix" >> "$LOG"; exit 1; }
+mv "$LIST_TMP" "$LIST"
+mv "$OUT_TMP" "$OUT"
+mv "$OUT_TMP.matrix" "$MATRIX"
+trap - EXIT
 """
 [rules.environment]
 conda = "envs/fastani.yaml"
@@ -154,11 +190,12 @@ output = ["resources/checkm/checkm_data_2015_01_16.tar.gz"]
 log = "logs/checkm/checkm-install_checkm.log"
 tags = ["reference", "checkm"]
 shell = """
+set -euo pipefail
 mkdir -p logs/checkm resources
-(cd resources && wget -O checkm_data_2015_01_16.tar.gz https://data.ace.uq.edu.au/public/CheckM_databases/checkm_data_2015_01_16.tar.gz) &>> {log}
+(cd resources && wget -O checkm_data_2015_01_16.tar.gz https://data.ace.uq.edu.au/public/CheckM_databases/checkm_data_2015_01_16.tar.gz) >> {log} 2>&1
 mkdir -p resources/checkm
-(cd resources && tar -xvf checkm_data_2015_01_16.tar.gz -C checkm) &>> {log}
-checkm data setRoot resources/checkm &>> {log}
+(cd resources && tar -xvf checkm_data_2015_01_16.tar.gz -C checkm) >> {log} 2>&1
+checkm data setRoot resources/checkm >> {log} 2>&1
 """
 [rules.environment]
 conda = "envs/checkm.yaml"
@@ -177,7 +214,7 @@ tags = ["qc", "genome"]
 shell = """
 mkdir -p logs/checkm data/interim/checkm/{config.project}_fna
 cp data/interim/fasta/*.fna data/interim/checkm/{config.project}_fna/
-checkm lineage_wf -t {threads} --reduced_tree -x fna data/interim/checkm/{config.project}_fna data/interim/checkm/{config.project} &>> {log}
+checkm lineage_wf -t {threads} --reduced_tree -x fna data/interim/checkm/{config.project}_fna data/interim/checkm/{config.project} >> {log} 2>&1
 """
 [rules.environment]
 conda = "envs/checkm.yaml"
@@ -191,9 +228,10 @@ output = ["resources/gtdbtk/VERSION"]
 log = "logs/gtdbtk/gtdbtk-install_gtdbtk.log"
 tags = ["reference", "gtdbtk"]
 shell = """
+set -euo pipefail
 mkdir -p logs/gtdbtk resources
 (cd resources && wget https://data.gtdb.ecogenomic.org/releases/release{config.gtdb_release_major}/{config.gtdb_release}/auxillary_files/gtdbtk_{config.gtdb_release_version}_data.tar.gz -nc) 2>> {log}
-(cd resources && mkdir -p gtdbtk && tar -xvzf gtdbtk_{config.gtdb_release_version}_data.tar.gz -C "gtdbtk" --strip 1 && rm gtdbtk_{config.gtdb_release_version}_data.tar.gz) &>> {log}
+(cd resources && mkdir -p gtdbtk && tar -xvzf gtdbtk_{config.gtdb_release_version}_data.tar.gz -C "gtdbtk" --strip 1 && rm gtdbtk_{config.gtdb_release_version}_data.tar.gz) >> {log} 2>&1
 ls resources/gtdbtk/VERSION
 """
 [rules.environment]
@@ -212,7 +250,7 @@ tags = ["taxonomy", "gtdbtk"]
 shell = """
 mkdir -p logs/gtdbtk data/interim/gtdbtk/{config.project}/input
 for f in {input}; do cp $f data/interim/gtdbtk/{config.project}/input/.; done
-gtdbtk classify_wf --genome_dir data/interim/gtdbtk/{config.project}/input --out_dir data/interim/gtdbtk/{config.project}/out -x fna --cpus {threads} --pplacer_cpus 1 --skip_ani_screen &>> {log}
+gtdbtk classify_wf --genome_dir data/interim/gtdbtk/{config.project}/input --out_dir data/interim/gtdbtk/{config.project}/out -x fna --cpus {threads} --pplacer_cpus 1 --skip_ani_screen >> {log} 2>&1
 cp data/interim/gtdbtk/{config.project}/out/gtdbtk.bac120.summary.tsv {output[0]}
 """
 [rules.environment]
@@ -231,9 +269,15 @@ output = ["resources/amrfinder_db_installed.marker"]
 log = "logs/amrfinderplus/amrfinderplus/install.log"
 tags = ["reference", "amr"]
 shell = """
-mkdir -p logs/amrfinderplus/amrfinderplus
-amrfinder -u &>> {log}
-touch {output[0]}
+set -euo pipefail
+LOG="logs/amrfinderplus/amrfinderplus/install.log"
+OUT="{output[0]}"
+mkdir -p "$(dirname "$LOG")" "$(dirname "$OUT")"
+rm -f "$OUT"
+amrfinder -u >> "$LOG" 2>&1
+TMP="${OUT}.tmp.$$"
+printf 'amrfinder -u completed successfully\\n' > "$TMP"
+mv "$TMP" "$OUT"
 """
 [rules.environment]
 conda = "envs/amrfinder.yaml"
@@ -278,13 +322,21 @@ output = ["data/processed/{config.project}/tables/df_amrfinderplus.csv"]
 log = "logs/amrfinderplus/gather/amrfinderplus_gather_{config.project}.log"
 tags = ["annotation", "amr"]
 shell = """
-mkdir -p logs/amrfinderplus/gather data/processed/{config.project}/tables
-TMPDIR="data/interim/tmp/{config.project}"
-mkdir -p "$TMPDIR"
-INPUT_TSV="$TMPDIR/df_amrfinderplus.txt"
+set -euo pipefail
+LOG="logs/amrfinderplus/gather/amrfinderplus_gather_{config.project}.log"
+OUT="{output[0]}"
+OUT_TMP="${OUT}.tmp.$$"
+WORK_DIR="data/interim/tmp/{config.project}"
+INPUT_TSV="$WORK_DIR/df_amrfinderplus.$$.txt"
+mkdir -p "$(dirname "$LOG")" "$(dirname "$OUT")" "$WORK_DIR"
+trap 'rm -f "$INPUT_TSV" "$OUT_TMP"' EXIT
+rm -f "$OUT" "$OUT_TMP"
 echo '{input}' > "$INPUT_TSV"
-python scripts/gather_amrfinder.py "$INPUT_TSV" {output[0]} 2>> {log}
-rm "$INPUT_TSV"
+python scripts/gather_amrfinder.py "$INPUT_TSV" "$OUT_TMP" 2>> "$LOG"
+[ -s "$OUT_TMP" ] || { echo "ERROR: amrfinder_gather produced no output" >> "$LOG"; exit 1; }
+mv "$OUT_TMP" "$OUT"
+trap - EXIT
+rm -f "$INPUT_TSV"
 """
 [rules.environment]
 conda = "envs/bgc_analytics.yaml"
@@ -301,19 +353,41 @@ output = ["data/interim/roary/{config.project}/summary_statistics.txt"]
 log = "logs/roary/roary-{config.project}.log"
 tags = ["pangenome", "comparison"]
 shell = """
-mkdir -p logs/roary data/interim/roary/{config.project}
-# Mini-fixture accommodation (documented): on the two tiny synthetic
-# fixture genomes the core alignment gets empty sequences and roary exits
-# WITHOUT writing summary_statistics.txt (live: "Got a sequence without
-# letters", exit 0). The port checks the summary's existence rather than
-# the exit code and writes a header-only summary plus a provenance note —
-# real multi-genome runs take the verbatim path.
-roary -p {threads} -f data/interim/roary/{config.project} -i 80 -g 80000 -e -n -r -v {input} &>> {log} || true
-if [ ! -f data/interim/roary/{config.project}/summary_statistics.txt ]; then
-    mkdir -p data/interim/roary/{config.project}
-    printf 'Gene\\tNon-unique Gene name\\tAnnotation\\tNo. isolates\\tNo. sequences\\tAvg sequences per isolate\\tGenome Fragment\\tOrder within Fragment\\tAccessory Fragment\\tAccessory Order with Fragment\\tQC\\tMin group size nuc\\tMax group size nuc\\tAvg group size nuc\\n' > data/interim/roary/{config.project}/summary_statistics.txt
-    echo "roary aborted on the degenerate mini fixture; header-only summary written — real-data runs take the verbatim path." > data/interim/roary/{config.project}/summary_statistics.txt.mini_fallback_note
+set -euo pipefail
+LOG="logs/roary/roary-{config.project}.log"
+OUT="data/interim/roary/{config.project}"
+STAGE="${OUT}.staging.$$"
+WORK_TMP="${OUT}.work.$$"
+RUN_LOG="$WORK_TMP/roary.log"
+mkdir -p "$(dirname "$LOG")" "$(dirname "$OUT")"
+trap 'rm -rf "$STAGE" "$WORK_TMP"' EXIT
+rm -rf "$STAGE" "$WORK_TMP" "$OUT"
+mkdir -p "$STAGE" "$WORK_TMP"
+rc=0
+roary -p {threads} -f "$STAGE" -i 80 -g 80000 -e -n -r -v {input} &> "$RUN_LOG" || rc=$?
+cat "$RUN_LOG" >> "$LOG" 2>/dev/null || true
+if [ "$rc" -ne 0 ]; then
+    echo "ERROR: roary failed with exit $rc (fail-closed; see $LOG)" >> "$LOG"
+    exit "$rc"
 fi
+if [ ! -s "$STAGE/summary_statistics.txt" ]; then
+    if [ "{config.roary_allow_degenerate_fallback}" = "true" ] && grep -Fq "Got a sequence without letters" "$RUN_LOG"; then
+        echo "WARNING: roary exited 0 without summary_statistics.txt on the documented degenerate mini fixture; writing header-only fallback (allowed by roary_allow_degenerate_fallback=true)" >> "$LOG"
+        printf 'Gene\\tNon-unique Gene name\\tAnnotation\\tNo. isolates\\tNo. sequences\\tAvg sequences per isolate\\tGenome Fragment\\tOrder within Fragment\\tAccessory Fragment\\tAccessory Order with Fragment\\tQC\\tMin group size nuc\\tMax group size nuc\\tAvg group size nuc\\n' > "$STAGE/summary_statistics.txt"
+        {
+            echo "roary exited 0 without writing summary_statistics.txt after the documented degenerate mini-fixture message: Got a sequence without letters"
+            echo "fallback=header_only"
+            echo "roary_allow_degenerate_fallback=true"
+            echo "HONESTY: real multi-genome runs must write a real summary_statistics.txt; this fallback is only for tiny synthetic fixtures."
+        } > "$STAGE/summary_statistics.txt.mini_fallback_note"
+    else
+        echo "ERROR: roary exited 0 but did not write summary_statistics.txt; refusing placeholder success (enable roary_allow_degenerate_fallback=true only for the documented degenerate mini-fixture case)" >> "$LOG"
+        exit 1
+    fi
+fi
+mv "$STAGE" "$OUT"
+trap - EXIT
+rm -rf "$WORK_TMP"
 """
 [rules.environment]
 conda = "envs/roary.yaml"
@@ -327,8 +401,26 @@ output = ["data/processed/{config.project}/roary/summary_statistics.txt"]
 log = "logs/roary/roary_out-{config.project}.log"
 tags = ["pangenome", "comparison"]
 shell = """
-mkdir -p logs/roary data/processed/{config.project}/roary
-cp -r data/interim/roary/{config.project}/. data/processed/{config.project}/roary/ 2>> {log}
+set -euo pipefail
+LOG="logs/roary/roary_out-{config.project}.log"
+SRC="data/interim/roary/{config.project}"
+OUT="data/processed/{config.project}/roary"
+STAGE="${OUT}.staging.$$"
+mkdir -p "$(dirname "$LOG")" "$(dirname "$OUT")"
+trap 'rm -rf "$STAGE"' EXIT
+rm -rf "$STAGE" "$OUT"
+mkdir -p "$STAGE"
+if [ ! -s "$SRC/summary_statistics.txt" ]; then
+    echo "ERROR: roary summary_statistics.txt is missing or empty: $SRC" >> "$LOG"
+    exit 1
+fi
+cp -r "$SRC"/. "$STAGE"/ 2>> "$LOG"
+if [ ! -s "$STAGE/summary_statistics.txt" ]; then
+    echo "ERROR: copied roary summary_statistics.txt is missing or empty" >> "$LOG"
+    exit 1
+fi
+mv "$STAGE" "$OUT"
+trap - EXIT
 """
 [rules.environment]
 conda = "envs/bgc_analytics.yaml"
@@ -342,9 +434,10 @@ output = ["resources/eggnog_db/bacteria.dmnd"]
 log = "logs/eggnog/install_eggnog.log"
 tags = ["reference", "eggnog"]
 shell = """
+set -euo pipefail
 mkdir -p logs/eggnog resources/eggnog_db
-download_eggnog_data.py --data_dir resources/eggnog_db -y &>> {log}
-create_dbs.py -m diamond --dbname bacteria --taxa Bacteria --data_dir resources/eggnog_db -y &>> {log}
+download_eggnog_data.py --data_dir resources/eggnog_db -y >> {log} 2>&1
+create_dbs.py -m diamond --dbname bacteria --taxa Bacteria --data_dir resources/eggnog_db -y >> {log} 2>&1
 """
 [rules.environment]
 conda = "envs/eggnog.yaml"
@@ -362,7 +455,7 @@ log = "logs/eggnog/eggnog/eggnog-{sample}.log"
 tags = ["annotation", "eggnog"]
 shell = """
 mkdir -p logs/eggnog/eggnog data/interim/eggnog/{sample} data/interim/eggnog/tmp/{sample}
-emapper.py -i {input[0]} --decorate_gff "yes" --excel --cpu {threads} -o {sample} --output_dir data/interim/eggnog/{sample} --data_dir resources/eggnog_db --temp_dir data/interim/eggnog/tmp/{sample} &>> {log}
+emapper.py -i {input[0]} --decorate_gff "yes" --excel --cpu {threads} -o {sample} --output_dir data/interim/eggnog/{sample} --data_dir resources/eggnog_db --temp_dir data/interim/eggnog/tmp/{sample} >> {log} 2>&1
 """
 [rules.environment]
 conda = "envs/eggnog.yaml"
@@ -512,9 +605,22 @@ output = ["data/raw/ncbi_download.done"]
 log = "logs/ncbi/ncbi_genome_download.log"
 tags = ["input", "download"]
 shell = """
-mkdir -p logs/ncbi data/raw/fasta
-ncbi-genome-download --genera "{config.ncbi_genera}" --section genbank --assembly-levels complete,chromosome --formats fasta --flat-output -o data/raw/ncbi bacteria 2>> {log}
-touch {output[0]}
+set -euo pipefail
+LOG="logs/ncbi/ncbi_genome_download.log"
+OUT="{output[0]}"
+mkdir -p "$(dirname "$LOG")" data/raw/fasta
+rm -rf data/raw/ncbi
+mkdir -p data/raw/ncbi
+rm -f "$OUT"
+ncbi-genome-download --genera "{config.ncbi_genera}" --section genbank --assembly-levels complete,chromosome --formats fasta --flat-output -o data/raw/ncbi bacteria 2>> "$LOG"
+COUNT=$(find data/raw/ncbi -type f -size +0c | wc -l | tr -d ' ')
+if [ "$COUNT" -lt 1 ]; then
+    echo "ERROR: ncbi-genome-download produced no non-empty files" >> "$LOG"
+    exit 1
+fi
+TMP="${OUT}.tmp.$$"
+printf 'ncbi-genome-download completed: %s non-empty file(s)\\n' "$COUNT" > "$TMP"
+mv "$TMP" "$OUT"
 """
 [rules.environment]
 conda = "envs/ncbi.yaml"
@@ -556,13 +662,32 @@ output = ["resources/bigslice_models.marker"]
 log = "logs/bigslice/install_bigslice.log"
 tags = ["reference", "bigslice"]
 shell = """
-mkdir -p logs/bigslice resources
-wget -O resources/bigslice_models.tar.gz https://github.com/medema-group/bigslice/releases/download/v1.0.0/bigslice-models.2020-04-27.tar.gz 2>> {log}
-mkdir -p $CONDA_PREFIX/bin/bigslice-models 2>> {log}
-tar -xvf resources/bigslice_models.tar.gz -C $CONDA_PREFIX/bin/bigslice-models 2>> {log}
-rm resources/bigslice_models.tar.gz 2>> {log}
-bigslice --version >> {log}
-touch {output[0]}
+set -euo pipefail
+LOG="logs/bigslice/install_bigslice.log"
+OUT="{output[0]}"
+TAR="resources/bigslice_models.tar.gz"
+mkdir -p "$(dirname "$LOG")" resources "$(dirname "$OUT")"
+rm -f "$OUT" "$TAR"
+if [ -z "${CONDA_PREFIX:-}" ]; then
+    echo "ERROR: CONDA_PREFIX is not set; cannot install bigslice models" >> "$LOG"
+    exit 1
+fi
+MODELS_DIR="$CONDA_PREFIX/bin/bigslice-models"
+rm -rf "$MODELS_DIR"
+wget -O "$TAR" https://github.com/medema-group/bigslice/releases/download/v1.0.0/bigslice-models.2020-04-27.tar.gz 2>> "$LOG"
+mkdir -p "$MODELS_DIR" 2>> "$LOG"
+tar -xvf "$TAR" -C "$MODELS_DIR" 2>> "$LOG"
+COUNT=$(find "$MODELS_DIR" -mindepth 1 | wc -l | tr -d ' ')
+if [ "$COUNT" -lt 1 ]; then
+    echo "ERROR: bigslice models directory is empty after extraction" >> "$LOG"
+    exit 1
+fi
+rm -f "$TAR"
+VERSION="$(bigslice --version 2>&1)"
+printf '%s\\n' "$VERSION" >> "$LOG"
+TMP="${OUT}.tmp.$$"
+printf 'bigslice models installed: %s entries (bigslice --version: %s)\\n' "$COUNT" "$VERSION" > "$TMP"
+mv "$TMP" "$OUT"
 """
 [rules.environment]
 conda = "envs/bigslice.yaml"
@@ -598,7 +723,7 @@ log = "logs/bigslice/bigslice/bigslice_{config.project}-antismash-{config.antism
 tags = ["bgc", "bigslice"]
 shell = """
 mkdir -p logs/bigslice/bigslice
-bigslice -i {input[0]} {output[0]} --threshold 0.4 -t {threads} &>> {log}
+bigslice -i {input[0]} {output[0]} --threshold 0.4 -t {threads} >> {log} 2>&1
 """
 [rules.environment]
 conda = "envs/bigslice.yaml"
@@ -611,9 +736,17 @@ output = ["resources/bigslice/full_run_result"]
 log = "logs/bigslice/fetch_bigslice_db.log"
 tags = ["reference", "bigslice"]
 shell = """
-mkdir -p logs/bigslice resources/bigslice
-(cd resources/bigslice && wget -c -nc http://bioinformatics.nl/~kauts001/ltr/bigslice/paper_data/data/full_run_result.zip && unzip full_run_result.zip) &>> {log}
-rm resources/bigslice/full_run_result.zip &>> {log}
+set -euo pipefail
+LOG="logs/bigslice/fetch_bigslice_db.log"
+OUT="{output[0]}"
+mkdir -p "$(dirname "$LOG")" resources/bigslice
+rm -rf "$OUT" resources/bigslice/full_run_result.zip
+(cd resources/bigslice && wget -c -nc http://bioinformatics.nl/~kauts001/ltr/bigslice/paper_data/data/full_run_result.zip && unzip full_run_result.zip) >> "$LOG" 2>&1
+if [ ! -d "$OUT" ]; then
+    echo "ERROR: extracted BiG-FAM directory missing: $OUT" >> "$LOG"
+    exit 1
+fi
+rm -f resources/bigslice/full_run_result.zip
 """
 [rules.environment]
 conda = "envs/bigslice.yaml"
@@ -632,8 +765,8 @@ tags = ["bgc", "bigslice"]
 shell = """
 mkdir -p logs/bigslice/query_bigslice
 TIMESTAMP=$(date +%Y-%m-%dT%H:%M%z)
-bigslice --query {input[0]} --n_ranks 10 {input[1]} -t {threads} --query_name {config.project}_$TIMESTAMP --run_id 6 --threshold 300 --no_normalize_feature &>> {log}
-python scripts/get_bigslice_query_result.py {config.project} {output[0]} {input[1]} &>> {log}
+bigslice --query {input[0]} --n_ranks 10 {input[1]} -t {threads} --query_name {config.project}_$TIMESTAMP --run_id 6 --threshold 300 --no_normalize_feature >> {log} 2>&1
+python scripts/get_bigslice_query_result.py {config.project} {output[0]} {input[1]} >> {log} 2>&1
 """
 [rules.environment]
 conda = "envs/bigslice.yaml"
@@ -687,14 +820,18 @@ output = ["resources/automlst-simplified-wrapper-main/reducedcore.hmm"]
 log = "logs/automlst_wrapper/install_automlst_wrapper.log"
 tags = ["reference", "automlst"]
 shell = """
-set -e
-mkdir -p logs/automlst_wrapper resources resources/automlst-simplified-wrapper-main 2>> {log}
-wget https://github.com/NBChub/automlst-simplified-wrapper/archive/refs/tags/v0.1.2.zip -O resources/automlst-simplified-wrapper-v0.1.2.zip 2>> {log}
-(cd resources && unzip -o automlst-simplified-wrapper-v0.1.2.zip && rm automlst-simplified-wrapper-v0.1.2.zip) &>> {log}
-(cd resources/automlst-simplified-wrapper-0.1.2 && unzip -o reducedcore.zip) &>> {log}
-cp -r resources/automlst-simplified-wrapper-0.1.2/* resources/automlst-simplified-wrapper-main/. 2>> {log}
-rm -rf resources/automlst-simplified-wrapper-0.1.2 2>> {log}
-ls {output[0]}
+set -euo pipefail
+LOG="logs/automlst_wrapper/install_automlst_wrapper.log"
+mkdir -p "$(dirname "$LOG")" resources
+: >> "$LOG"
+rm -rf resources/automlst-simplified-wrapper-main resources/automlst-simplified-wrapper-0.1.2 resources/automlst-simplified-wrapper-v0.1.2.zip
+mkdir -p resources/automlst-simplified-wrapper-main 2>> "$LOG"
+wget https://github.com/NBChub/automlst-simplified-wrapper/archive/refs/tags/v0.1.2.zip -O resources/automlst-simplified-wrapper-v0.1.2.zip 2>> "$LOG"
+(cd resources && unzip -o automlst-simplified-wrapper-v0.1.2.zip && rm automlst-simplified-wrapper-v0.1.2.zip) >> "$LOG" 2>&1
+(cd resources/automlst-simplified-wrapper-0.1.2 && unzip -o reducedcore.zip) >> "$LOG" 2>&1
+cp -r resources/automlst-simplified-wrapper-0.1.2/* resources/automlst-simplified-wrapper-main/. 2>> "$LOG"
+rm -rf resources/automlst-simplified-wrapper-0.1.2 2>> "$LOG"
+ls -d {output[0]}
 """
 [rules.environment]
 conda = "envs/automlst_wrapper.yaml"
@@ -727,7 +864,7 @@ log = "logs/automlst_wrapper/automlst_wrapper/automlst_wrapper-{config.project}.
 tags = ["phylogeny", "automlst"]
 shell = """
 mkdir -p logs/automlst_wrapper/automlst_wrapper "data/interim/automlst_wrapper/{config.project}/singles" 2>> {log}
-python resources/automlst-simplified-wrapper-main/simplified_wrapper.py data/interim/automlst_wrapper/{config.project} {threads} &>> {log}
+python resources/automlst-simplified-wrapper-main/simplified_wrapper.py data/interim/automlst_wrapper/{config.project} {threads} >> {log} 2>&1
 """
 [rules.environment]
 conda = "envs/automlst_wrapper.yaml"
@@ -817,13 +954,21 @@ output = ["data/processed/{config.project}/tables/df_deeptfactor.csv"]
 log = "logs/deeptfactor/deeptfactor_{config.project}.log"
 tags = ["annotation", "deeptfactor"]
 shell = """
-mkdir -p logs/deeptfactor data/processed/{config.project}/tables
-TMPDIR="data/interim/tmp/{config.project}"
-mkdir -p "$TMPDIR"
-INPUT_JSON="$TMPDIR/df_deeptfactor.txt"
+set -euo pipefail
+LOG="logs/deeptfactor/deeptfactor_{config.project}.log"
+OUT="{output[0]}"
+OUT_TMP="${OUT}.tmp.$$"
+WORK_DIR="data/interim/tmp/{config.project}"
+INPUT_JSON="$WORK_DIR/df_deeptfactor.$$.txt"
+mkdir -p "$(dirname "$LOG")" "$(dirname "$OUT")" "$WORK_DIR"
+trap 'rm -f "$INPUT_JSON" "$OUT_TMP"' EXIT
+rm -f "$OUT" "$OUT_TMP"
 echo '{input}' > "$INPUT_JSON"
-python scripts/deeptfactor_gather.py "$INPUT_JSON" {output[0]} 2>> {log}
-rm "$INPUT_JSON"
+python scripts/deeptfactor_gather.py "$INPUT_JSON" "$OUT_TMP" 2>> "$LOG"
+[ -s "$OUT_TMP" ] || { echo "ERROR: deeptfactor_summary produced no output" >> "$LOG"; exit 1; }
+mv "$OUT_TMP" "$OUT"
+trap - EXIT
+rm -f "$INPUT_JSON"
 """
 [rules.environment]
 conda = "envs/bgc_analytics.yaml"
@@ -845,18 +990,23 @@ output = ["resources/lsaBGC-database"]
 log = "logs/lsabgc/install-db.log"
 tags = ["reference", "lsabgc"]
 shell = """
-mkdir -p logs/lsabgc resources 2>> {log}
+set -euo pipefail
+LOG="logs/lsabgc/install-db.log"
+mkdir -p "$(dirname "$LOG")" resources
+: >> "$LOG"
 cd resources
 if [ ! -d lsaBGC ]; then
-  wget -q https://github.com/Kalan-Lab/lsaBGC/archive/refs/tags/v1.52.tar.gz 2>> ../{log}
+  rm -f v1.52.tar.gz
+  wget -q https://github.com/Kalan-Lab/lsaBGC/archive/refs/tags/v1.52.tar.gz 2>> "../$LOG"
+  rm -rf lsaBGC-1.52
   tar -xzf v1.52.tar.gz
   mv lsaBGC-1.52 lsaBGC
-  rm v1.52.tar.gz
+  rm -f v1.52.tar.gz
 fi
-pip install -e lsaBGC 2>> ../{log}
+pip install -e lsaBGC 2>> "../$LOG"
 cd ..
 mkdir -p resources/lsaBGC-database
-setup_annotation_dbs.py -p resources/lsaBGC-database --no_ko 2>> {log}
+setup_annotation_dbs.py -p resources/lsaBGC-database --no_ko 2>> "$LOG"
 """
 [rules.environment]
 conda = "envs/lsabgc.yaml"
@@ -2049,11 +2199,31 @@ output = ["data/interim/getphylo/tmp/{config.project}_{config.antismash_version}
 log = "logs/getphylo/getphylo_prep_{config.project}_{config.antismash_version}.log"
 tags = ["bgc", "getphylo"]
 shell = """
-mkdir -p logs/getphylo {output[0]} 2>> {log}
-for file in {input[0]}/*.gbk; do
-    cp "$file" {output[0]}/ 2>> {log}
+set -euo pipefail
+LOG="logs/getphylo/getphylo_prep_{config.project}_{config.antismash_version}.log"
+OUT="{output[0]}"
+STAGE="${OUT}.staging.$$"
+mkdir -p "$(dirname "$LOG")" "$(dirname "$OUT")"
+trap 'rm -rf "$STAGE"' EXIT
+rm -rf "$STAGE" "$OUT"
+mkdir -p "$STAGE"
+shopt -s nullglob
+files=({input[0]}/*.gbk)
+if [ "${#files[@]}" -eq 0 ]; then
+    echo "ERROR: no GenBank files found under {input[0]}" >> "$LOG"
+    exit 1
+fi
+for file in "${files[@]}"; do
+    cp "$file" "$STAGE/" 2>> "$LOG"
 done
-echo "All files copied successfully!" >> {log}
+COUNT=$(find "$STAGE" -maxdepth 1 -type f -name '*.gbk' | wc -l | tr -d ' ')
+if [ "$COUNT" -ne "${#files[@]}" ]; then
+    echo "ERROR: copied $COUNT of ${#files[@]} GenBank files" >> "$LOG"
+    exit 1
+fi
+mv "$STAGE" "$OUT"
+trap - EXIT
+echo "Copied $COUNT GenBank file(s) successfully" >> "$LOG"
 """
 [rules.environment]
 conda = "envs/getphylo.yaml"

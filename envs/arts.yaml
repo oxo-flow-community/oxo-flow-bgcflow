@@ -5,13 +5,13 @@ channels:
   - bioconda
 dependencies:
   - python==3.8
-  - pip
-  - matplotlib
-  - numpy
+  - pip=24.3.1
+  - matplotlib=3.7.3
+  - numpy=1.24.4
   - antismash-lite==6.1.1
-  - jinja2
-  - unzip
-  - mafft
+  - jinja2=3.1.4
+  - unzip=6.0
+  - mafft=7.526
   - pip:
     - aniso8601==9.0.1
     - backports-lzma==0.0.14
