@@ -9,6 +9,11 @@ The script exits 0 only when the requested outputs are present, non-empty,
 parseable, and structurally plausible. This is deliberately separate from the
 producer command so a zero exit from antiSMASH can never stand in for valid
 outputs after a partial/stale run.
+
+Zero-region runs are valid: antiSMASH 7.1.0 still writes the GBK, JSON and ZIP
+for a record with no detected regions (the JSON record has an empty ``areas``
+list and no region features/modules). All three declared files are therefore
+still required; a missing GBK/JSON/ZIP is always an error.
 """
 
 import json
@@ -38,6 +43,10 @@ def validate_json(path: Path) -> int:
         if not isinstance(record, dict) or not record.get("id"):
             raise ValueError(
                 f"antiSMASH JSON record {index} lacks an id: {path}"
+            )
+        if "areas" in record and not isinstance(record["areas"], list):
+            raise ValueError(
+                f"antiSMASH JSON record {index} has non-list areas: {path}"
             )
     return len(records)
 

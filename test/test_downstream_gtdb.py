@@ -363,6 +363,35 @@ class DownstreamRuleShellTests(unittest.TestCase):
         self.assertEqual(len(self.map_csv.read_text().splitlines()), 3)
         self.assertEqual(len(list((ver_dir / "S1").iterdir())), 3)
 
+    def test_zero_region_antismash_outputs_flow_through_downstream_prep(self):
+        for sample in ("S1", "S2"):
+            sample_dir = self.work / f"data/interim/antismash/7.1.0/{sample}"
+            (sample_dir / f"{sample}.region001.gbk").unlink()
+        proc = run_rule(self.work, self.cmd)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        lines = self.input_list.read_text().splitlines()
+        self.assertEqual(
+            lines,
+            [
+                "data/interim/antismash/7.1.0/S1/S1.gbk",
+                "data/interim/antismash/7.1.0/S2/S2.gbk",
+            ],
+        )
+        ver_dir = self.work / "data/interim/bgcs/genomes/7.1.0"
+        self.assertEqual(
+            sorted(p.name for p in ver_dir.iterdir()),
+            ["S1", "S2", "input_list.txt"],
+        )
+        for sample in ("S1", "S2"):
+            self.assertEqual(
+                sorted(p.name for p in (ver_dir / sample).iterdir()),
+                [f"{sample}-change_log.json", f"{sample}.gbk"],
+            )
+        # Zero regions: mapping has only the header, taxonomy still has rows.
+        self.assertEqual(self.map_csv.read_text().splitlines(), ["bgc_id,genome_id"])
+        self.assertEqual(len(self.tax.read_text().splitlines()), 3)
+        self.assertEqual(len(self.registry.read_text().splitlines()), 3)
+
     def test_failure_after_clearing_removes_declared_outputs(self):
         proc = run_rule(self.work, self.cmd)
         self.assertEqual(proc.returncode, 0, proc.stderr)

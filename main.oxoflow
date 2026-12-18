@@ -290,21 +290,26 @@ OUT="data/interim/antismash/{config.antismash_version}/{sample}"
 PARENT="$(dirname "$OUT")"
 STAGE="${OUT}.staging.$$"
 WORK_TMP="${PARENT}/.{sample}.work.$$"
-REUSE_TMP="${PARENT}/.{sample}.reuse.$$.json"
+REUSE_DIR="${PARENT}/.{sample}.reuse.$$"
+REUSE_JSON="$REUSE_DIR/{sample}.json"
 mkdir -p "$(dirname "$LOG")" "$PARENT" "$WORK_TMP"
-trap 'rm -rf "$STAGE" "$WORK_TMP" "$REUSE_TMP"' EXIT
-rm -rf "$STAGE" "$WORK_TMP" "$REUSE_TMP"
+trap 'rm -rf "$STAGE" "$WORK_TMP" "$REUSE_DIR"' EXIT
+rm -rf "$STAGE" "$WORK_TMP" "$REUSE_DIR"
 mkdir -p "$STAGE" "$WORK_TMP"
 : >> "$LOG"
 
 # Reuse a previous JSON only when it is a valid antiSMASH JSON, and copy it
 # outside the declared output path so a failed rerun cannot leave old outputs
-# behind as apparent successes.
+# behind as apparent successes. antiSMASH names its GBK/JSON/ZIP outputs from
+# the --reuse-result basename, so the private copy must keep "{sample}.json"
+# (a hidden renamed copy would produce hidden-prefixed outputs instead of the
+# declared {sample}.gbk/{sample}.json/{sample}.zip).
 prior_json="$OUT/{sample}.json"
 reuse_input=""
 if [ -f "$prior_json" ] && python scripts/validate_antismash_outputs.py json "$prior_json" > /dev/null 2>> "$LOG"; then
-    cp "$prior_json" "$REUSE_TMP"
-    reuse_input="$REUSE_TMP"
+    mkdir -p "$REUSE_DIR"
+    cp "$prior_json" "$REUSE_JSON"
+    reuse_input="$REUSE_JSON"
     echo "Using existing JSON from $prior_json as starting point..." >> "$LOG"
 else
     if [ -e "$prior_json" ]; then
@@ -378,8 +383,7 @@ python scripts/validate_antismash_outputs.py full \
     "$STAGE/{sample}.gbk" "$STAGE/{sample}.json" "$STAGE/{sample}.zip" >> "$LOG" 2>&1
 rm -rf "$OUT"
 mv "$STAGE" "$OUT"
-rm -rf "$WORK_TMP"
-rm -f "$REUSE_TMP"
+rm -rf "$WORK_TMP" "$REUSE_DIR"
 trap - EXIT
 """
 

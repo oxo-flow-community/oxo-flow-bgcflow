@@ -1,5 +1,6 @@
 import json
 import os
+import shlex
 import sys
 import tarfile
 import tempfile
@@ -36,22 +37,39 @@ if calls:
     with open(calls, "a") as handle:
         handle.write(" ".join(args) + "\n")
 
-def write_valid():
+# antiSMASH 7.1.0 derives default output basenames from the input file stem,
+# or from the --reuse-result file stem when reusing a previous JSON.
+source = reuse if reuse else args[-1]
+stem = pathlib.Path(source).stem
+
+def write_valid(zero_regions=False):
     out.mkdir(parents=True, exist_ok=True)
-    (out / "S1.gbk").write_text(
-        "LOCUS       S1 10 bp DNA linear UNK 01-JAN-1980\n//\n"
+    payload = {
+        "records": [
+            {
+                "id": "CM002275",
+                "areas": [],
+                "features": [{"type": "source"}, {"type": "CDS"}],
+            }
+        ],
+        "reused": bool(reuse),
+    }
+    if zero_regions:
+        payload["zero_regions"] = True
+    (out / f"{stem}.gbk").write_text(
+        "LOCUS       CM002275 12 bp DNA linear UNK 01-JAN-1980\n//\n"
     )
-    (out / "S1.json").write_text(
-        json.dumps({"records": [{"id": "S1"}], "reused": bool(reuse)})
-    )
-    with zipfile.ZipFile(out / "S1.zip", "w") as handle:
-        handle.write(out / "S1.gbk", "S1.gbk")
+    (out / f"{stem}.json").write_text(json.dumps(payload))
+    with zipfile.ZipFile(out / f"{stem}.zip", "w") as handle:
+        handle.write(out / f"{stem}.gbk", f"{stem}.gbk")
+        handle.writestr("index.html", "<html></html>")
+        handle.writestr("css/style.css", "body{}")
     if logfile:
         with open(logfile, "a") as handle:
             handle.write("attempt complete\n")
 
-if mode == "success":
-    write_valid()
+if mode in ("success", "zero_regions"):
+    write_valid(zero_regions=(mode == "zero_regions"))
     sys.exit(0)
 if mode in ("reuse_error_then_success", "reuse_error_then_fail"):
     if reuse:
@@ -76,11 +94,11 @@ if mode == "unexpected_fail":
     sys.exit(7)
 if mode == "invalid_outputs":
     out.mkdir(parents=True, exist_ok=True)
-    (out / "S1.gbk").write_text(
-        "LOCUS       S1 10 bp DNA linear UNK 01-JAN-1980\n//\n"
+    (out / f"{stem}.gbk").write_text(
+        "LOCUS       CM002275 12 bp DNA linear UNK 01-JAN-1980\n//\n"
     )
-    (out / "S1.json").write_text(json.dumps({"records": []}))
-    with zipfile.ZipFile(out / "S1.zip", "w") as handle:
+    (out / f"{stem}.json").write_text(json.dumps({"records": []}))
+    with zipfile.ZipFile(out / f"{stem}.zip", "w") as handle:
         pass
     sys.exit(0)
 sys.stderr.write("unknown stub mode\n")
@@ -92,7 +110,13 @@ def write_valid_prior(out):
     out.mkdir(parents=True, exist_ok=True)
     (out / "S1.gbk").write_text("LOCUS       OLD 10 bp DNA linear UNK 01-JAN-1980\n//\n")
     (out / "S1.json").write_text(
-        json.dumps({"records": [{"id": "S1"}], "reused": False, "prior": True})
+        json.dumps(
+            {
+                "records": [{"id": "CM002275", "areas": [], "features": []}],
+                "reused": False,
+                "prior": True,
+            }
+        )
     )
     with zipfile.ZipFile(out / "S1.zip", "w") as handle:
         handle.write(out / "S1.gbk", "S1.gbk")
@@ -157,6 +181,44 @@ class AntismashRuleTests(unittest.TestCase):
         calls = self.calls.read_text().splitlines()
         self.assertEqual(len(calls), 2)
         self.assertIn("--reuse-result", calls[1])
+        self.assert_no_temp_leftovers()
+
+    def test_zero_region_outputs_and_reuse_preserves_sample_basename(self):
+        proc = self.run_antismash("zero_regions")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(
+            sorted(p.name for p in self.out.iterdir()),
+            ["S1.gbk", "S1.json", "S1.zip"],
+        )
+        data = json.loads((self.out / "S1.json").read_text())
+        self.assertTrue(data["zero_regions"])
+        self.assertEqual(data["records"][0]["areas"], [])
+        self.assertFalse(data["reused"])
+        self.assertIn(
+            "valid antiSMASH outputs: 1 record(s), 3 zip member(s)",
+            self.log.read_text(),
+        )
+        self.assert_no_temp_leftovers()
+
+        # Rerun reuses the zero-region JSON. antiSMASH names outputs from the
+        # --reuse-result basename, so the private copy must still be S1.json
+        # and the declared S1.gbk/S1.json/S1.zip outputs must be produced.
+        proc = self.run_antismash("zero_regions")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(
+            sorted(p.name for p in self.out.iterdir()),
+            ["S1.gbk", "S1.json", "S1.zip"],
+        )
+        data = json.loads((self.out / "S1.json").read_text())
+        self.assertTrue(data["zero_regions"])
+        self.assertTrue(data["reused"])
+        self.assertEqual(data["records"][0]["areas"], [])
+        calls = self.calls.read_text().splitlines()
+        self.assertEqual(len(calls), 2)
+        reuse_args = shlex.split(calls[1])
+        reuse_path = Path(reuse_args[reuse_args.index("--reuse-result") + 1])
+        self.assertEqual(reuse_path.name, "S1.json")
+        self.assertEqual(list(self.parent.glob(".*reuse*")), [])
         self.assert_no_temp_leftovers()
 
     def test_documented_reuse_error_retries_from_input_and_succeeds(self):

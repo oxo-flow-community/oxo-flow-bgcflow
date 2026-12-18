@@ -131,7 +131,7 @@ attribution in [NOTICE.md](NOTICE.md).
 | prokka | `prokka` | prokka 1.14.6 | identical command; `--cpus {threads}` (4) |
 | format_gbk | `format_gbk` | python 3.9.18, biopython 1.81 | identical command |
 | antismash_db_setup | `antismash_db_setup` | antiSMASH 7.1.0 | v7 branch, identical command; optional `skip_antismash_db_setup=true` skips the download rule and uses a pre-staged prepared DB at `antismash_db_path` (default false = upstream) |
-| antismash | `antismash` | antiSMASH 7.1.0 | v7 branch, fail-closed status capture (`set -euo pipefail`), fresh staging output dir, validates GBK/JSON/ZIP before atomic install; `--reuse-result` only from a validated prior JSON and only the two documented reuse errors trigger a fresh retry; stale outputs never survive failure |
+| antismash | `antismash` | antiSMASH 7.1.0 | v7 branch, fail-closed status capture (`set -euo pipefail`), fresh staging output dir, validates GBK/JSON/ZIP before atomic install; `--reuse-result` only from a validated prior JSON copied under its original `{sample}.json` basename (antiSMASH names its outputs from that basename) and only the two documented reuse errors trigger a fresh retry; zero-region runs still emit all three declared files (`areas: []` in JSON); stale outputs never survive failure |
 | copy_antismash | `copy_antismash` | bash/coreutils | strict shell; atomically replaces output dir and validates every symlink targets an existing source (stale links removed) |
 | bgc_count | `bgc_count` | python 3.9.18, biopython 1.81 | identical command |
 | antismash_overview | `antismash_overview` | python 3.9.18 | identical command |
@@ -210,7 +210,7 @@ bash test/run.sh
 
 Runs `validate` + `lint` + dry-runs (default and branch-flip plans), the
 offline/staged MIBiG regression, and `test/test_*.py`: executed rule-shell
-tests (stubbed external tools where needed) covering antiSMASH failures/reuse,
+tests (stubbed external tools where needed) covering antiSMASH failures/reuse/zero-region basename behavior,
 parquet conversion and validation, install markers, MIBiG download rerun
 safety, downstream idempotence/exact sample selection/multi-record logs, GTDB
 concurrent fallback locking, Roary fail-closed fallback gating, mash/fastANI
