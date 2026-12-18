@@ -5,40 +5,40 @@ channels:
   - defaults
 dependencies:
   - meme==4.11.2
-  - python>=3.9
-  - hmmer2
-  - hmmer
+  - python=3.10.14
+  - hmmer2=2.3.2
+  - hmmer=3.4
   - diamond==2.0.15
-  - fasttree
-  - prodigal
-  - blast
-  - muscle=3.8
-  - glimmerhmm
-  - expat
-  - ghostscript
-  - icu
-  - libexpat
-  - libgcc-ng
-  - libxml2
-  - libxslt
-  - libzlib
-  - openjdk
-  - perl
-  - perl-cgi
-  - perl-file-which
-  - perl-html-parser
-  - perl-html-template
-  - perl-html-tree
-  - perl-json
-  - perl-log-log4perl
-  - perl-math-cdf
-  - perl-module-build
-  - perl-sys-info
-  - perl-xml-parser
-  - perl-xml-simple
-  - perl-yaml
-  - xz
-  - yaml
-  - pip
+  - fasttree=2.2.0
+  - prodigal=2.6.3
+  - blast=2.16.0
+  - muscle=3.8.1551
+  - glimmerhmm=3.0.4
+  - expat=2.11.0
+  - ghostscript=10.08.0
+  - icu=70.1
+  - libexpat=2.11.0
+  - libgcc-ng=16.2.0
+  - libxml2=2.9.14
+  - libxslt=1.1.35
+  - libzlib=1.2.13
+  - openjdk=17.0.3
+  - perl=5.32.1
+  - perl-cgi=5.02
+  - perl-file-which=1.24
+  - perl-html-parser=3.85
+  - perl-html-template=2.97
+  - perl-html-tree=5.07
+  - perl-json=4.11
+  - perl-log-log4perl=1.56
+  - perl-math-cdf=0.1
+  - perl-module-build=0.4234
+  - perl-sys-info=0.7811
+  - perl-xml-parser=2.44_01
+  - perl-xml-simple=2.25
+  - perl-yaml=1.30
+  - xz=5.8.5
+  - yaml=0.2.7
+  - pip=26.2.1
   - pip:
     - git+https://github.com/antismash/antismash.git@6-1-1

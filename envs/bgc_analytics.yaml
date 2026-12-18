@@ -17,9 +17,9 @@ dependencies:
   - biopython=1.81
   - requests=2.31.0
   - pyyaml=6.0.1
-  # networkx (pip, unpinned upstream) — used by scripts/mmseqs2_extract.py on
-  # the gated BGC-comparison branch (mmseqs2_extract_cog)
-  - pip
+  # networkx (pip, unpinned upstream; pinned here to the resolved version) —
+  # used by scripts/mmseqs2_extract.py on the gated BGC-comparison branch
+  - pip=25.2
   - pip:
       - alive_progress==3.1.5
-      - networkx
+      - networkx==3.2.1

@@ -5,7 +5,7 @@ channels:
   - defaults
 dependencies:
   - gtdbtk=2.4.0
-  - wget
-  - tar
+  - wget=1.25.0
+  - tar=1.35
   - numpy=1.23.1
   - pydantic=1.10.10

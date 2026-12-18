@@ -82,11 +82,14 @@ into `resources/mibig/`.
 memory limits in the workflow — antiSMASH is by far the heaviest step. Allow
 several GB of disk for the downloaded resources plus the `data/` output tree.
 
-**Tool delivery:** conda environments with pinned versions, declared in
-`main.oxoflow` (`envs/antismash.yaml`, `envs/prokka.yaml`,
-`envs/bgc_analytics.yaml`) — antiSMASH 7.1.0, prokka 1.14.6 and the pinned
-Python analytics stack (python 3.9.18, pandas 2.0.3, pyarrow 14.0.2,
-biopython 1.81, requests 2.31.0, alive_progress 3.1.5). Requires conda/mamba.
+**Tool delivery:** conda environments declared in `main.oxoflow`
+(`envs/antismash.yaml`, `envs/prokka.yaml`, `envs/bgc_analytics.yaml`) —
+antiSMASH 7.1.0, prokka 1.14.6 and the pinned Python analytics stack
+(python 3.9.18, pandas 2.0.3, pyarrow 14.0.2, biopython 1.81, requests 2.31.0,
+alive_progress 3.1.5). All 29 environment specs pin every direct dependency to
+a resolved version/build where applicable, with pip dependencies pinned to
+exact versions or immutable VCS refs (`test/test_helpers.py` enforces the pin
+audit). Requires conda/mamba.
 
 ## Usage
 
@@ -128,24 +131,24 @@ attribution in [NOTICE.md](NOTICE.md).
 | prokka | `prokka` | prokka 1.14.6 | identical command; `--cpus {threads}` (4) |
 | format_gbk | `format_gbk` | python 3.9.18, biopython 1.81 | identical command |
 | antismash_db_setup | `antismash_db_setup` | antiSMASH 7.1.0 | v7 branch, identical command; optional `skip_antismash_db_setup=true` skips the download rule and uses a pre-staged prepared DB at `antismash_db_path` (default false = upstream) |
-| antismash | `antismash` | antiSMASH 7.1.0 | v7 branch, identical command incl. reuse-result retry |
-| copy_antismash | `copy_antismash` | bash/coreutils | symlink loop, identical |
+| antismash | `antismash` | antiSMASH 7.1.0 | v7 branch, fail-closed status capture (`set -euo pipefail`), fresh staging output dir, validates GBK/JSON/ZIP before atomic install; `--reuse-result` only from a validated prior JSON and only the two documented reuse errors trigger a fresh retry; stale outputs never survive failure |
+| copy_antismash | `copy_antismash` | bash/coreutils | strict shell; atomically replaces output dir and validates every symlink targets an existing source (stale links removed) |
 | bgc_count | `bgc_count` | python 3.9.18, biopython 1.81 | identical command |
 | antismash_overview | `antismash_overview` | python 3.9.18 | identical command |
-| downstream_bgc_prep | `downstream_bgc_prep` | python 3.9.18, pandas 2.0.3 | identical command |
-| antismash_overview_gather | `antismash_overview_gather` | python 3.9.18, pandas 2.0.3 | identical command |
-| copy_log_changes | `copy_log_changes` | bash/coreutils | identical command |
-| antismash_summary | `antismash_summary` | python 3.9.18, pandas 2.0.3 | identical command |
-| fix_gtdb_taxonomy | `fix_gtdb_taxonomy` | python 3.9.18, pandas 2.0.3 | identical command |
-| get_mibig_table | `get_mibig_table` | python 3.9.18, pandas 2.0.3 | identical command; optional `mibig_staged_json=<dir>` copies a pre-staged MIBiG JSON directory into `resources/mibig/json` instead of wget/extract (default empty = upstream) |
+| downstream_bgc_prep | `downstream_bgc_prep` | python 3.9.18, pandas 2.0.3 | strict shell; fresh deduped input list restricted to configured sample directories; exact parent-directory genome matching (S1 never matches S10); per-record change logs; stale links/dirs cleared; dataset registry row replaced idempotently; outputs installed atomically |
+| antismash_overview_gather | `antismash_overview_gather` | python 3.9.18, pandas 2.0.3 | strict shell; temp input cleanup via trap; output written to temp and atomically renamed (failure cannot be masked by trailing `rm`) |
+| copy_log_changes | `copy_log_changes` | bash/coreutils | strict shell; atomic replacement of processed log dir, stale logs cleared, fails when no change logs exist |
+| antismash_summary | `antismash_summary` | python 3.9.18, pandas 2.0.3 | strict shell; temp input cleanup via trap; atomic output rename |
+| fix_gtdb_taxonomy | `fix_gtdb_taxonomy` | python 3.9.18, pandas 2.0.3 | strict shell; temp input cleanup via trap; atomic output rename |
+| get_mibig_table | `get_mibig_table` | python 3.9.18, pandas 2.0.3 | strict shell; optional `mibig_staged_json=<dir>` copies a pre-staged MIBiG JSON directory into `resources/mibig/json` instead of wget/extract; both branches validate JSON presence, stage extraction privately, replace outputs atomically, and remove partial outputs on failure (default empty = upstream download) |
 | copy_mibig_table | `copy_mibig_table` | bash/coreutils | identical command |
-| csv_to_parquet | `csv_to_parquet` | python 3.9.18, pandas 2.0.3, pyarrow 14.0.2 | identical command |
+| csv_to_parquet | `csv_to_parquet` | python 3.9.18, pandas 2.0.3, pyarrow 14.0.2 | strict shell; staged output dir; every parquet re-read and checked for non-zero size, row/column match and declared-output presence; no `touch` placeholder — conversion failure fails the rule |
 | prokka_gbk | `prokka_gbk` | prokka 1.14.6 | `when = config.input_type == 'gbk'`; default copy_custom_fasta/prokka/format_gbk now gate on `'fna'` (upstream resolves the same producer overlap with input-function branching) |
 | antismash (v6 branch) | `antismash_v6` | antiSMASH 6.x | `when = config.antismash_major == '6'`, envs/antismash6.yaml (upstream antismash_v6.yaml verbatim) |
 | write_dependency_versions | `write_dependency_versions` | python 3.9.18, pyyaml 6.0.1 | `when = config.write_dependency_versions`; upstream get_dependencies.py ported as scripts/write_dependency_versions.py (metadata/dependency_versions.json, upstream output path) |
 | seqfu_stats / seqfu_combine | `seqfu_stats` / `seqfu_combine` | seqfu 1.20.3 | `when = config.run_seqfu`; combine gathers via expand_inputs |
-| mash / mash_convert | `mash` / `mash_convert` | mash 2.3 | `when = config.run_mash`; convert_triangular_matrix.py verbatim |
-| fastani / fastani_convert | `fastani` / `fastani_convert` | fastani 1.33 | `when = config.run_fastani` |
+| mash / mash_convert | `mash` / `mash_convert` | mash 2.3 | `when = config.run_mash`; convert_triangular_matrix.py verbatim; strict shell, fresh atomic input list/matrix (no rerun append) |
+| fastani / fastani_convert | `fastani` / `fastani_convert` | fastani 1.33 | `when = config.run_fastani`; strict shell, fresh atomic input list/outputs (no rerun append; stale outputs cleared) |
 | install_checkm / checkm / checkm_out | `install_checkm` / `checkm` | checkm-genome 1.2.2 | `when = config.run_checkm`; the 2015 CheckM DB download is the upstream install rule; checkm_out (report-table extraction via get_checkm_data.py) not ported |
 | install_gtdbtk / gtdbtk / gtdbtk_fna_fail / evaluate_gtdbtk_input | `install_gtdbtk` / `gtdbtk` | gtdbtk 2.4.0 | `when = config.run_gtdbtk`; the release package download is multi-GB (upstream install rule); the gtdbtk_fna_fail rule + evaluate_gtdbtk_input branching (fna-fail reroute) not ported |
 | prokka_db_setup / install_* rules | `install_checkm` / `install_gtdbtk` / `install_eggnog` | various | install rules for the off-by-default pipelines, same downloads as upstream |
@@ -154,7 +157,7 @@ attribution in [NOTICE.md](NOTICE.md).
 | fetch_bigslice_db / query_bigslice / summarize_bigslice_query / annotate_bigfam_hits | `fetch_bigslice_db` / `query_bigslice` / `summarize_bigslice_query` / `annotate_bigfam_hits` | bigslice + python | `when = config.run_query_bigslice`; fetch_bigslice_db downloads the BiG-FAM full-run-result bundle (~18GB, bioinformatics.nl — verified alive 2026-08) |
 | automlst_wrapper / automlst_wrapper_out / prep_automlst_gbk / install_automlst_wrapper | `automlst_wrapper` / `automlst_wrapper_out` / `prep_automlst_gbk` / `install_automlst_wrapper` | automlst-simplified-wrapper 0.1.2 (python 2.7 env) | `when = config.run_automlst`; install downloads the release zip (not a git clone); scripts verbatim |
 | arts + 6 arts_* rules | `arts` | arts env (upstream pins) | `when = config.run_arts`; needs the ARTS reference bundle in resources/arts; arts_extract + the 5 arts_*_combine/final report rules not ported (arts_extract_all.py is shipped but no rule consumes it) |
-| roary / roary_out / roary_reassign_pangene_categories / eggnog_roary / eggnog_roary_result_copy / deeptfactor_roary / diamond_roary | `roary` / `roary_out` | roary 3.13.0 | `when = config.run_roary`; verbatim flags (-i 80 -g 80000 -e -n -r -v); the reassign / eggnog_roary / deeptfactor_roary / diamond_roary report rules not ported |
+| roary / roary_out / roary_reassign_pangene_categories / eggnog_roary / eggnog_roary_result_copy / deeptfactor_roary / diamond_roary | `roary` / `roary_out` | roary 3.13.0 | `when = config.run_roary`; verbatim flags (-i 80 -g 80000 -e -n -r -v); fail-closed strict shell (no `|| true`), fresh staged output; header-only fallback only when `roary_allow_degenerate_fallback=true` (default false) AND exit 0 AND current-run log contains the exact documented message `Got a sequence without letters`, with a provenance note; the reassign / eggnog_roary / deeptfactor_roary / diamond_roary report rules not ported |
 | install_eggnog / eggnog | `install_eggnog` / `eggnog` | eggnog-mapper 2.1.6 | `when = config.run_eggnog`; DB download + create_dbs.py as upstream |
 | deeptfactor / deeptfactor_setup / deeptfactor_to_json / deeptfactor_summary | `deeptfactor` / `deeptfactor_setup` / `deeptfactor_to_json` / `deeptfactor_summary` | deeptfactor (bitbucket, ~23MB) | `when = config.run_deeptfactor`; setup git-clones the unpinned bitbucket repo (model bundle included — verified public 2026-08); env is upstream's python 3.6 + pytorch 1.10.2 pin |
 | install_lsabgc_db / lsabgc_prepare / lsabgc_ready / lsabgc_prepare_tax / lsabgc_autoanalyze | same names | lsaBGC 1.52 (env) | `when = config.run_lsabgc`; standalone workflow/lsabgc entrypoint; lsaBGC software installed by install_lsabgc_db (upstream env post-deploy equivalent); lsabgc_ready consumes the port's bigscape output path (upstream layout differs); prepare run-blocks extracted to scripts/lsabgc_prepare{,_tax}.py |
@@ -163,7 +166,7 @@ attribution in [NOTICE.md](NOTICE.md).
 | antismash_colourmap / prep_clinker / clinker_gene_functions / clinker / clinker_extract | same names | clinker 0.0.28 | `when = config.run_clinker`; workflow/BGC comparison entrypoint (clinker.smk); input = downstream_bgc_prep symlink dir (upstream get_bgc_inputs lambda); prep_clinker.py / clinker_extract.py / get_antismash_gene_kind.py verbatim |
 | install_interproscan / prepare_aa_interproscan / interproscan | same names | InterProScan 5.60-92.0 | `when = config.run_interproscan`; workflow/BGC comparison entrypoint (interproscan.smk); install rule downloads the ~600MB EBI tarball + property setup + 2 self-tests (resource-gated, never run in tests); create_aa.py verbatim; appl TIGRFAM,PFAM |
 | prep_gbk_mmseqs2 / prepare_aa_mmseqs2 / minimap2 / mmseqs2_easy_cluster / mmseqs2 / mmseqs2_extract / mmseqs2_extract_cog / mmseqs2_annotate_cog / mmseq_all | same names | mmseqs2 + minimap2 + any2fasta | `when = config.run_mmseqs2`; workflow/BGC comparison entrypoint (mmseqs2.smk); mmseq_all has no env upstream (kept env-less); mmseqs2_extract.py needs networkx (added to bgc_analytics.yaml, unpinned upstream) |
-| getphylo_prep / getphylo | same names | getphylo 0.2.1 | `when = config.run_getphylo`; workflow/BGC comparison entrypoint (getphylo.smk); upstream uses 8 threads, port uses the global threads; env verbatim (diamond + muscle<5 + fasttree) |
+| getphylo_prep / getphylo | same names | getphylo 0.2.1 | `when = config.run_getphylo`; workflow/BGC comparison entrypoint (getphylo.smk); upstream uses 8 threads, port uses the global threads; strict atomic prep copy clears stale files; env pinned (diamond 2.2.9, muscle 3.8.1551, fasttree 2.2.0, getphylo 0.2.1) |
 | cblaster_genome_db / cblaster_bgc_db | `cblaster_genome_db` | cblaster 1.3.18 | `when = config.run_cblaster`; verbatim makedb over prokka GBKs; cblaster_bgc_db (MIBiG-BGC database build) not ported |
 | gecco / antismash_sideload_gecco / gecco_aggregate | `gecco` | gecco 0.9.10 | `when = config.run_gecco`; verbatim gecco run --antismash-sideload; antismash_sideload_gecco + gecco_aggregate (report tables) not ported |
 | amrfinderplus / amrfinder_gather | `amrfinderplus` / `amrfinder_gather` | ncbi-amrfinderplus | `when = config.run_amrfinderplus`; verbatim flags; gather_amrfinder.py verbatim |
@@ -205,7 +208,16 @@ survives inside the eggnog DB build (`create_dbs.py -m diamond`).
 bash test/run.sh
 ```
 
-Runs `validate` + `lint` + a dry-run of the default config
+Runs `validate` + `lint` + dry-runs (default and branch-flip plans), the
+offline/staged MIBiG regression, and `test/test_*.py`: executed rule-shell
+tests (stubbed external tools where needed) covering antiSMASH failures/reuse,
+parquet conversion and validation, install markers, MIBiG download rerun
+safety, downstream idempotence/exact sample selection/multi-record logs, GTDB
+concurrent fallback locking, Roary fail-closed fallback gating, mash/fastANI
+rerun safety, and env pin auditing. `python -m pip install pandas pyarrow
+biopython alive_progress requests PyYAML` is needed for the script-runtime
+tests; without them those tests skip and only the static/shell suite runs.
+Set `BGC_TEST_PYTHON=/path/to/python` to run them with a prepared interpreter
 (`OXO=/path/to/oxo-flow bash test/run.sh`).
 
 ## Live verification (bioinfo-wsx, oxo-flow 0.14.1, conda envs)
@@ -213,12 +225,16 @@ Runs `validate` + `lint` + a dry-run of the default config
 | Stage | Scope | Status |
 |---|---|---|
 | default path | S1/S2 mini fixtures: gtdb_prep, prokka, antismash v7 (+db setup), format_gbk, overview/summary, mibig table | ✅ |
-| branches tier 1 | run_seqfu + run_mash + run_fastani + run_roary | ✅ (roary mini fallback — see below) |
+| branches tier 1 | run_seqfu + run_mash + run_fastani + run_roary | ✅ (run_roary mini fallback requires `roary_allow_degenerate_fallback=true` — see below) |
 | branches tier 2 | run_checkm (+DB install) + run_amrfinderplus (+DB install, gather) | ✅ |
 
-Mini-fixture fallbacks (documented): roary writes a header-only
-`summary_statistics.txt` plus a provenance note when the tiny synthetic
-genomes yield no pangenome signal; real-data runs take the verbatim path.
+Mini-fixture fallbacks (documented): roary fails closed by default; pass
+`--arg roary_allow_degenerate_fallback=true` on the tiny synthetic fixture to
+write a header-only `summary_statistics.txt` plus a provenance note. The
+fallback is only taken when roary exits 0, the current-run log contains the
+exact known `Got a sequence without letters` message, and the flag is true; any
+real failure or other message fails the rule and preserves stderr in the log.
+Real-data runs take the verbatim path.
 Resource-gated, not live-run here: gtdbtk (r220 database ~100GB), eggnog
 (20GB+), gecco/cblaster/arts/bigscape (large DBs or upstream result-layout
 dependencies), bigslice (models ~490MB + BiG-FAM bundle ~18GB),

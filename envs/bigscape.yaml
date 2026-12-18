@@ -3,16 +3,16 @@ channels:
   - conda-forge
   - bioconda
 dependencies:
-  - python=3.6
-  - dataclasses
-  - hmmer
+  - python=3.6.15
+  - dataclasses=0.8
+  - hmmer=3.4
   - biopython=1.70
-  - fasttree
-  - numpy
-  - scipy
-  - networkx
+  - fasttree=2.2.0
+  - numpy=1.19.5
+  - scipy=1.5.3
+  - networkx=2.7
   - scikit-learn=0.19.2
-  - decorator
-  - wget
-  - unzip
+  - decorator=5.1.1
+  - wget=1.20.3
+  - unzip=6.0
   - libgfortran=3.0.0

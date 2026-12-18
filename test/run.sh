@@ -4,6 +4,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 OXO=${OXO:-oxo-flow}
+export OXO
+TEST_PYTHON=${BGC_TEST_PYTHON:-python3}
+export BGC_TEST_PYTHON="$TEST_PYTHON"
 
 echo "==> validate"
 "$OXO" validate main.oxoflow
@@ -37,9 +40,9 @@ grep -q 'outputs: \["/tmp/bgcflow-staged-antismash-db/as-js/0.13", .*"/tmp/bgcfl
 for r in antismash_genomes_S1 antismash_genomes_S2 get_mibig_table gtdb_prep_genomes_S1 gtdb_prep_genomes_S2; do
     grep -qE "^[[:space:]]*[0-9]+\. ${r}[[:space:]]+\[(run|RUN)(:[^]]*)?\]" /tmp/oxo-dryrun-offline-$$.txt || { echo "offline plan: expected ${r} scheduled"; cat /tmp/oxo-dryrun-offline-$$.txt; exit 1; }
 done
-# Anchor on the consumer's antismash_params assignment, not the skipped setup
-# rule's command (which also contains --database <configured path>).
-grep -qE 'antismash_params=.*--database /tmp/bgcflow-staged-antismash-db( |")' /tmp/oxo-dryrun-offline-$$.txt || { echo "offline plan: antismash consumer not expanded with configured antismash_db_path"; exit 1; }
+# Anchor on the consumer's antismash invocation, not the skipped setup rule's
+# command (which also contains --database <configured path>).
+grep -qE 'antismash --genefinding-tool none .*--database /tmp/bgcflow-staged-antismash-db( |")' /tmp/oxo-dryrun-offline-$$.txt || { echo "offline plan: antismash consumer not expanded with configured antismash_db_path"; cat /tmp/oxo-dryrun-offline-$$.txt; exit 1; }
 grep -q "Using pre-staged MIBiG JSON directory: /tmp/bgcflow-staged-mibig-json" /tmp/oxo-dryrun-offline-$$.txt || { echo "offline plan: get_mibig_table not using pre-staged JSON branch"; cat /tmp/oxo-dryrun-offline-$$.txt; exit 1; }
 grep -q "/tmp/bgcflow-staged-gtdb.tsv" /tmp/oxo-dryrun-offline-$$.txt || { echo "offline plan: gtdb_prep not expanded with gtdb_tax_paths"; cat /tmp/oxo-dryrun-offline-$$.txt; exit 1; }
 rm -f /tmp/oxo-dryrun-offline-$$.txt
@@ -165,5 +168,11 @@ trap 'rm -f .tmp.oxoflow /tmp/oxo-dryrun-meta-*.txt' EXIT
 grep -qE "^[[:space:]]*[0-9]+\. get_project_metadata[[:space:]]+\[(run|RUN)(:[^]]*)?\]" /tmp/oxo-dryrun-meta-$$.txt || { echo "metadata branch: expected get_project_metadata scheduled"; exit 1; }
 trap - EXIT
 rm -f .tmp.oxoflow
+
+echo "==> runtime audit-fix tests (executed rule shells + scripts)"
+for t in test/test_*.py; do
+    echo "--> $t"
+    "$TEST_PYTHON" "$t"
+done
 
 echo "PASS"
