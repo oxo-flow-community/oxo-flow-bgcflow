@@ -1,9 +1,10 @@
 import json
 import logging
+import os
 import re
 import subprocess
 import sys
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pandas as pd
@@ -55,6 +56,37 @@ def get_version(version):
     return version
 
 
+def get_run_date(gbk_in_path):
+    """Return a deterministic run date for the comment field.
+
+    SOURCE_DATE_EPOCH is honored when supplied. Otherwise the source GBK's
+    mtime (UTC) is used so identical inputs produce identical metadata bytes
+    and reruns cannot silently change the comment; a missing/unreadable file
+    falls back to the epoch rather than wall-clock time.
+    """
+    source_date_epoch = os.environ.get("SOURCE_DATE_EPOCH")
+    if source_date_epoch is not None:
+        try:
+            return datetime.fromtimestamp(
+                int(source_date_epoch), tz=timezone.utc
+            ).strftime("%Y-%m-%d %H:%M:%S")
+        except (TypeError, ValueError, OSError):
+            logging.warning(
+                "Invalid SOURCE_DATE_EPOCH=%r; using source mtime",
+                source_date_epoch,
+            )
+    try:
+        mtime = Path(gbk_in_path).stat().st_mtime
+        return datetime.fromtimestamp(mtime, tz=timezone.utc).strftime(
+            "%Y-%m-%d %H:%M:%S"
+        )
+    except OSError:
+        logging.warning("Cannot stat input GBK %r; using epoch date", gbk_in_path)
+        return datetime.fromtimestamp(0, tz=timezone.utc).strftime(
+            "%Y-%m-%d %H:%M:%S"
+        )
+
+
 def add_bgcflow_comments(gbk_in_path, version, json_path, genome_id, gbk_out_path):
     """
     Add bgcflow meta-annotation to genbank output
@@ -64,23 +96,54 @@ def add_bgcflow_comments(gbk_in_path, version, json_path, genome_id, gbk_out_pat
 
     logging.info(f"Formatting genbank file: {gbk_in_path}")
 
-    temp_gbk = Path(gbk_in_path).parent / f"{genome_id}-change_log.gbk"
+    out_path = Path(gbk_out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    # A failed rerun must not leave an older processed GBK behind as if it
+    # were the current result.
     try:
-        [record for record in SeqIO.parse(gbk_in_path, "genbank")]
+        out_path.unlink()
+    except FileNotFoundError:
+        pass
+
+    temp_gbk = Path(gbk_in_path).parent / f"{genome_id}-change_log.gbk"
+    # Never reuse a stale repair file from an earlier interrupted run.
+    try:
+        temp_gbk.unlink()
+    except FileNotFoundError:
+        pass
+
+    change_log_path = Path(gbk_in_path).parent / f"{genome_id}-change_log.json"
+    change_log = {}
+    try:
+        records = list(SeqIO.parse(gbk_in_path, "genbank"))
     except ValueError as e:
         logging.warning(f"Parsing fail: {e}")
         logging.info("Attempting to fix genbank file...")
-        change_log_path = Path(gbk_in_path).parent / f"{genome_id}-change_log.json"
         change_log = correct_collided_headers(
             gbk_in_path, genome_id, temp_gbk, json_dump=change_log_path
         )
         logging.info("Retry parsing with Bio.SeqIO...")
+        # SeqIO.parse is a lazy iterator; materialize the records before
+        # removing the repaired temporary file.
+        try:
+            records = list(SeqIO.parse(temp_gbk, "genbank"))
+        finally:
+            try:
+                temp_gbk.unlink()
+            except FileNotFoundError:
+                pass
 
-    if temp_gbk.is_file():
-        records = SeqIO.parse(temp_gbk, "genbank")
-        temp_gbk.unlink()
-    else:
-        records = SeqIO.parse(gbk_in_path, "genbank")
+    if not change_log:
+        # A valid input with no collision must not inherit an old repair log.
+        try:
+            change_log_path.unlink()
+        except FileNotFoundError:
+            pass
+
+    if not records:
+        raise ValueError(
+            f"No GenBank records parsed from {gbk_in_path}; refusing to write an empty processed GBK"
+        )
 
     df_gtdb_meta = pd.read_json(json_path, orient="index").T
     df_gtdb_meta.fillna("Unclassified", inplace=True)
@@ -98,7 +161,7 @@ def add_bgcflow_comments(gbk_in_path, version, json_path, genome_id, gbk_out_pat
         "Run date     :: {date}\n"
     ).format(
         version=version,
-        date=str(datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
+        date=get_run_date(gbk_in_path),
     )
 
     new_records = []
@@ -111,13 +174,11 @@ def add_bgcflow_comments(gbk_in_path, version, json_path, genome_id, gbk_out_pat
         else:
             record.annotations["comment"] = comment
 
-        try:
-            if not change_log[ctr]["accept_format"]:
-                record.annotations[
-                    "comment"
-                ] += f"Original ID  :: {change_log[ctr]['original_id']}\n"
-        except UnboundLocalError:
-            pass
+        log_entry = change_log.get(ctr)
+        if log_entry and not log_entry.get("accept_format", True):
+            record.annotations[
+                "comment"
+            ] += f"Original ID  :: {log_entry['original_id']}\n"
 
         record.annotations["comment"] += "##BGCflow-Data-END##"
 
@@ -135,8 +196,14 @@ def add_bgcflow_comments(gbk_in_path, version, json_path, genome_id, gbk_out_pat
         ctr = ctr + 1
 
     logging.info(f"Writing final output: {gbk_out_path}")
-    with open(gbk_out_path, "w") as output_handle:
-        SeqIO.write(new_records, output_handle, "genbank")
+    tmp_out = out_path.with_name(out_path.name + f".tmp.{os.getpid()}")
+    try:
+        with open(tmp_out, "w") as output_handle:
+            SeqIO.write(new_records, output_handle, "genbank")
+        os.replace(tmp_out, out_path)
+    finally:
+        if tmp_out.exists():
+            tmp_out.unlink()
 
 
 # -- Correcting IDs --#
@@ -178,33 +245,58 @@ def get_record_headers(gbk_in_path):
     """
     record_headers = {}
 
-    # Find all headers
+    # Find all headers. Match the feature-table line's first token exactly
+    # (a leading-whitespace "source" feature) rather than substring matching
+    # arbitrary text such as "source" inside a DEFINITION line.
     with open(gbk_in_path, "r") as file:
         logging.info(f"Reading file as text: {gbk_in_path}")
-        ctr = 0
+        ctr = -1
         for line in file:
             if line.startswith("LOCUS"):
+                ctr += 1
                 record_headers[ctr] = {"original_header": line}
-            if "source" in line:
-                length = line.split()[-1].split("..")[-1]
-                record_headers[ctr]["length"] = length
-                ctr = ctr + 1
+                continue
+            tokens = line.split()
+            if (
+                ctr >= 0
+                and len(tokens) >= 2
+                and tokens[0] == "source"
+                and line[:1].isspace()
+                and "length" not in record_headers[ctr]
+            ):
+                record_headers[ctr]["length"] = tokens[-1].split("..")[-1]
     logging.debug(f"Found {len(record_headers)} records.")
 
-    # Check for collided headers
+    # Check for collided headers. A normal LOCUS line has the sequence
+    # length followed by the unit "bp" at token index 3; when a long locus
+    # identifier runs into the length field (the Biopython collision error),
+    # the tokens shift and query[3] is not "bp". Always assign the fields so
+    # later repair never hits a missing accept_format key.
     logging.info("Checking header format...")
-    for k in record_headers.keys():
-        query = record_headers[k]["original_header"].split()
-        if query != 7 and query[3] != "bp":
+    for k, entry in record_headers.items():
+        query = entry["original_header"].split()
+        locus_name = query[1] if len(query) > 1 else ""
+        query_length = entry.get("length")
+        valid_locus_layout = len(query) >= 4 and query[3] == "bp"
+        if (
+            not valid_locus_layout
+            and query_length
+            and query_length in locus_name
+        ):
             logging.warning("Record name and length collide in the LOCUS line")
-            query_length = record_headers[k]["length"]
-            if query_length in query[1]:
-                original_id = query[1].replace(query_length, "")
-                record_headers[k]["original_id"] = original_id
-                record_headers[k]["accept_format"] = False
+            if locus_name.endswith(query_length):
+                entry["original_id"] = locus_name[: -len(query_length)]
+            else:
+                entry["original_id"] = locus_name.replace(query_length, "")
+            entry["accept_format"] = False
         else:
-            record_headers[k]["original_id"] = query[1]
-            record_headers[k]["accept_format"] = True
+            if not valid_locus_layout:
+                logging.warning(
+                    "Malformed LOCUS line; keeping parsed locus identifier %r",
+                    locus_name,
+                )
+            entry["original_id"] = locus_name
+            entry["accept_format"] = True
     return record_headers
 
 

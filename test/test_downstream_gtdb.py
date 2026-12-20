@@ -98,7 +98,7 @@ def run_script(script, *args):
 class DownstreamSelectionScriptTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.tmp.name).resolve()
         self.root.mkdir(exist_ok=True)
         self.s1 = make_sample_dir(self.root, "S1")
         self.s10 = make_sample_dir(self.root, "S10")

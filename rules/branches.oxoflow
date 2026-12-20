@@ -186,16 +186,37 @@ conda = "envs/bgc_analytics.yaml"
 name = "install_checkm"
 description = "download the CheckM 2015 reference DB (upstream install_checkm)"
 when = "config.run_checkm"
-output = ["resources/checkm/checkm_data_2015_01_16.tar.gz"]
+# Match upstream's directory output; the old file declaration pointed one
+# level below where the download/extraction actually wrote.
+output = ["resources/checkm"]
 log = "logs/checkm/checkm-install_checkm.log"
 tags = ["reference", "checkm"]
 shell = """
 set -euo pipefail
-mkdir -p logs/checkm resources
-(cd resources && wget -O checkm_data_2015_01_16.tar.gz https://data.ace.uq.edu.au/public/CheckM_databases/checkm_data_2015_01_16.tar.gz) >> {log} 2>&1
-mkdir -p resources/checkm
-(cd resources && tar -xvf checkm_data_2015_01_16.tar.gz -C checkm) >> {log} 2>&1
-checkm data setRoot resources/checkm >> {log} 2>&1
+LOG="logs/checkm/checkm-install_checkm.log"
+OUT="resources/checkm"
+TAR="resources/checkm_data_2015_01_16.tar.gz"
+STAGE="resources/.checkm.staging.$$"
+mkdir -p "$(dirname "$LOG")" resources
+: > "$LOG"
+rm -rf -- "$STAGE" "$OUT"
+rm -f -- "$TAR"
+trap 'rm -rf -- "$STAGE"; rm -f -- "$TAR"' EXIT
+mkdir -p "$STAGE"
+wget -O "$TAR" https://data.ace.uq.edu.au/public/CheckM_databases/checkm_data_2015_01_16.tar.gz >> "$LOG" 2>&1
+tar -xvf "$TAR" -C "$STAGE" >> "$LOG" 2>&1
+rm -f -- "$TAR"
+if [ -z "$(find "$STAGE" -mindepth 1 -print -quit)" ]; then
+  echo "ERROR: CheckM database archive extracted to an empty directory" >> "$LOG"
+  exit 1
+fi
+mv "$STAGE" "$OUT"
+trap - EXIT
+if ! checkm data setRoot "$OUT" >> "$LOG" 2>&1; then
+  rm -rf -- "$OUT"
+  echo "ERROR: checkm data setRoot failed for $OUT" >> "$LOG"
+  exit 1
+fi
 """
 [rules.environment]
 conda = "envs/checkm.yaml"
@@ -204,7 +225,7 @@ conda = "envs/checkm.yaml"
 name = "checkm"
 description = "checkm lineage_wf quality estimate (upstream checkm, run_checkm)"
 when = "config.run_checkm"
-input = ["resources/checkm/checkm_data_2015_01_16.tar.gz"]
+input = ["resources/checkm"]
 expand_inputs = [
     { pattern = "data/interim/fasta/{sample}.fna", variables = { sample = "config.samples_list" } }
 ]
@@ -212,10 +233,52 @@ output = ["data/interim/checkm/{config.project}/storage/bin_stats_ext.tsv"]
 log = "logs/checkm/checkm_{config.project}.log"
 tags = ["qc", "genome"]
 shell = """
-mkdir -p logs/checkm data/interim/checkm/{config.project}_fna
-cp data/interim/fasta/*.fna data/interim/checkm/{config.project}_fna/
-checkm lineage_wf -t {threads} --reduced_tree -x fna data/interim/checkm/{config.project}_fna data/interim/checkm/{config.project} >> {log} 2>&1
+set -euo pipefail
+PROJECT="{config.project}"
+case "$PROJECT" in
+  ''|*/*|.*|*..*)
+    echo "ERROR: unsafe project name for CheckM: $PROJECT" >&2
+    exit 1
+    ;;
+esac
+LOG="logs/checkm/checkm_${PROJECT}.log"
+PROJECT_DIR="data/interim/checkm/$PROJECT"
+FNA_DIR="data/interim/checkm/${PROJECT}_fna"
+OUT="$PROJECT_DIR/storage/bin_stats_ext.tsv"
+mkdir -p logs/checkm
+: > "$LOG"
+cleanup() {
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    rm -rf -- "$PROJECT_DIR" "$FNA_DIR"
+  fi
+}
+trap cleanup EXIT
+# Clear every rule-owned input/output directory; otherwise stale FASTAs and
+# old lineage results leak into a rerun with a changed sample set.
+rm -rf -- "$PROJECT_DIR" "$FNA_DIR"
+mkdir -p "$FNA_DIR"
+fasta_count=0
+for f in {input}; do
+  if [ -f "$f" ]; then
+    cp "$f" "$FNA_DIR/"
+    fasta_count=$((fasta_count + 1))
+  fi
+done
+if [ "$fasta_count" -eq 0 ]; then
+  echo "ERROR: no genome FASTA inputs resolved for CheckM" >> "$LOG"
+  exit 1
+fi
+checkm lineage_wf -t {threads} --reduced_tree -x fna "$FNA_DIR" "$PROJECT_DIR" >> "$LOG" 2>&1
+if [ ! -s "$OUT" ]; then
+  echo "ERROR: checkm lineage_wf produced no summary: $OUT" >> "$LOG"
+  exit 1
+fi
+test -s "$OUT"
+trap - EXIT
 """
+[rules.resources]
+threads = 16
 [rules.environment]
 conda = "envs/checkm.yaml"
 
@@ -224,15 +287,46 @@ conda = "envs/checkm.yaml"
 name = "install_gtdbtk"
 description = "download the GTDB-Tk reference package (upstream install_gtdbtk; multi-GB)"
 when = "config.run_gtdbtk"
-output = ["resources/gtdbtk/VERSION"]
+# Upstream declares the data directory as the output. Keep the same contract
+# and verify extraction instead of guessing at a VERSION filename.
+output = ["resources/gtdbtk"]
 log = "logs/gtdbtk/gtdbtk-install_gtdbtk.log"
 tags = ["reference", "gtdbtk"]
 shell = """
 set -euo pipefail
-mkdir -p logs/gtdbtk resources
-(cd resources && wget https://data.gtdb.ecogenomic.org/releases/release{config.gtdb_release_major}/{config.gtdb_release}/auxillary_files/gtdbtk_{config.gtdb_release_version}_data.tar.gz -nc) 2>> {log}
-(cd resources && mkdir -p gtdbtk && tar -xvzf gtdbtk_{config.gtdb_release_version}_data.tar.gz -C "gtdbtk" --strip 1 && rm gtdbtk_{config.gtdb_release_version}_data.tar.gz) >> {log} 2>&1
-ls resources/gtdbtk/VERSION
+LOG="logs/gtdbtk/gtdbtk-install_gtdbtk.log"
+OUT="resources/gtdbtk"
+STAGE="resources/.gtdbtk.staging.$$"
+mkdir -p "$(dirname "$LOG")" resources
+: > "$LOG"
+rm -rf -- "$STAGE" "$OUT"
+trap 'rm -rf -- "$STAGE"' EXIT
+mkdir -p "$STAGE"
+if [ "{config.gtdb_release_major}" -ge 220 ]; then
+  echo "Release major is 220 or above. Using split package option." >> "$LOG"
+  BASE_URL="https://data.gtdb.ecogenomic.org/releases/release{config.gtdb_release_major}/{config.gtdb_release}/auxillary_files/gtdbtk_package/split_package"
+  PARTS="aa ab ac ad ae af ag ah ai aj ak"
+  mkdir -p "$STAGE/parts"
+  for PART in $PARTS; do
+    wget "$BASE_URL/gtdbtk_r{config.gtdb_release_major}_data.tar.gz.part_$PART" \
+      -O "$STAGE/parts/gtdbtk_r{config.gtdb_release_major}_data.tar.gz.part_$PART" >> "$LOG" 2>&1
+  done
+  cat "$STAGE/parts/gtdbtk_r{config.gtdb_release_major}_data.tar.gz.part_"* > "$STAGE/gtdbtk_data.tar.gz"
+  rm -rf -- "$STAGE/parts"
+else
+  wget "https://data.gtdb.ecogenomic.org/releases/release{config.gtdb_release_major}/{config.gtdb_release}/auxillary_files/gtdbtk_{config.gtdb_release_version}_data.tar.gz" \
+    -O "$STAGE/gtdbtk_data.tar.gz" >> "$LOG" 2>&1
+fi
+mkdir -p "$STAGE/extract"
+tar -xvzf "$STAGE/gtdbtk_data.tar.gz" -C "$STAGE/extract" --strip 1 >> "$LOG" 2>&1
+rm -f -- "$STAGE/gtdbtk_data.tar.gz"
+if [ -z "$(find "$STAGE/extract" -mindepth 1 -print -quit)" ]; then
+  echo "ERROR: GTDB-Tk archive extracted to an empty directory" >> "$LOG"
+  exit 1
+fi
+mv "$STAGE/extract" "$OUT"
+rm -rf -- "$STAGE"
+trap - EXIT
 """
 [rules.environment]
 conda = "envs/gtdbtk.yaml"
@@ -241,6 +335,7 @@ conda = "envs/gtdbtk.yaml"
 name = "gtdbtk"
 description = "GTDB-Tk classify_wf (upstream gtdbtk, run_gtdbtk)"
 when = "config.run_gtdbtk"
+input = ["resources/gtdbtk"]
 expand_inputs = [
     { pattern = "data/interim/fasta/{sample}.fna", variables = { sample = "config.samples_list" } }
 ]
@@ -248,11 +343,65 @@ output = ["data/interim/gtdbtk/{config.project}/gtdbtk.bac120.summary.tsv"]
 log = "logs/gtdbtk/gtdbtk_{config.project}.log"
 tags = ["taxonomy", "gtdbtk"]
 shell = """
-mkdir -p logs/gtdbtk data/interim/gtdbtk/{config.project}/input
-for f in {input}; do cp $f data/interim/gtdbtk/{config.project}/input/.; done
-gtdbtk classify_wf --genome_dir data/interim/gtdbtk/{config.project}/input --out_dir data/interim/gtdbtk/{config.project}/out -x fna --cpus {threads} --pplacer_cpus 1 --skip_ani_screen >> {log} 2>&1
-cp data/interim/gtdbtk/{config.project}/out/gtdbtk.bac120.summary.tsv {output[0]}
+set -euo pipefail
+PROJECT="{config.project}"
+case "$PROJECT" in
+  ''|*/*|.*|*..*)
+    echo "ERROR: unsafe project name for GTDB-Tk: $PROJECT" >&2
+    exit 1
+    ;;
+esac
+LOG="logs/gtdbtk/gtdbtk_${PROJECT}.log"
+PROJECT_DIR="data/interim/gtdbtk/$PROJECT"
+OUT="$PROJECT_DIR/gtdbtk.bac120.summary.tsv"
+DB="$PWD/resources/gtdbtk"
+TMP_OUT="${OUT}.tmp.$$"
+mkdir -p logs/gtdbtk
+: > "$LOG"
+cleanup() {
+  rc=$?
+  rm -f -- "$TMP_OUT"
+  if [ "$rc" -ne 0 ]; then
+    rm -rf -- "$PROJECT_DIR"
+  fi
+}
+trap cleanup EXIT
+# Clear ALL rule-owned inputs/results, including GTDB-Tk's
+# out/marker_genes/<gid> Prodigal cache, which otherwise survives --force and
+# can be reused for a changed input FASTA.
+rm -rf -- "$PROJECT_DIR"
+mkdir -p "$PROJECT_DIR/input"
+if [ ! -d "$DB" ] || [ -z "$(find "$DB" -mindepth 1 -print -quit)" ]; then
+  echo "ERROR: GTDB-Tk database missing or empty at $DB" >> "$LOG"
+  exit 1
+fi
+# Upstream sets GTDBTK_DATA_PATH in the env post-deploy; oxo-flow conda envs
+# have no post-deploy hook, so bind it for this rule.
+export GTDBTK_DATA_PATH="$DB"
+fasta_count=0
+for f in {input}; do
+  if [ -f "$f" ]; then
+    cp "$f" "$PROJECT_DIR/input/"
+    fasta_count=$((fasta_count + 1))
+  fi
+done
+if [ "$fasta_count" -eq 0 ]; then
+  echo "ERROR: no genome FASTA inputs resolved for GTDB-Tk" >> "$LOG"
+  exit 1
+fi
+gtdbtk classify_wf --genome_dir "$PROJECT_DIR/input" --out_dir "$PROJECT_DIR/out" -x fna --cpus {threads} --pplacer_cpus 1 --skip_ani_screen >> "$LOG" 2>&1
+SUMMARY="$PROJECT_DIR/out/classify/gtdbtk.bac120.summary.tsv"
+if [ ! -s "$SUMMARY" ]; then
+  echo "ERROR: gtdbtk classify_wf produced no summary: $SUMMARY" >> "$LOG"
+  exit 1
+fi
+cp "$SUMMARY" "$TMP_OUT"
+mv "$TMP_OUT" "$OUT"
+test -s "$OUT"
+trap - EXIT
 """
+[rules.resources]
+threads = 32
 [rules.environment]
 conda = "envs/gtdbtk.yaml"
 
@@ -537,17 +686,75 @@ conda = "envs/bigscape.yaml"
 
 # --------------------------------------------------------- antiSMASH v6 branch ----
 [[rules]]
+name = "antismash_db_setup_v6"
+description = "Download and prepare antiSMASH v6 databases (upstream antismash_db_setup v6)"
+when = "!config.skip_antismash_db_setup && config.antismash_major == '6'"
+output = [
+    "{config.antismash_db_path}/clusterblast",
+    "{config.antismash_db_path}/clustercompare/mibig",
+    "{config.antismash_db_path}/pfam/34.0",
+    "{config.antismash_db_path}/resfam",
+    "{config.antismash_db_path}/tigrfam",
+]
+log = "logs/antismash/antismash_db_setup.log"
+tags = ["antismash", "database"]
+shell = """
+set -euo pipefail
+LOG="logs/antismash/antismash_db_setup.log"
+mkdir -p "$(dirname "$LOG")"
+: > "$LOG"
+download-antismash-databases --database-dir "{config.antismash_db_path}" >> "$LOG" 2>&1
+antismash --version >> "$LOG" 2>&1
+antismash --check-prereqs --databases "{config.antismash_db_path}" >> "$LOG" 2>&1
+"""
+[rules.environment]
+conda = "envs/antismash6.yaml"
+
+[[rules]]
 name = "antismash_v6"
-description = "antiSMASH v6 run (upstream antismash v6 branch, antismash_major = '6')"
+description = "antiSMASH v6 run on the annotated genome (upstream antismash v6 branch, antismash_major = '6')"
 when = "config.antismash_major == '6'"
-input = ["data/interim/fasta/{sample}.fna"]
-output = ["data/interim/antismash/{config.antismash_version}/{sample}/{sample}.gbk"]
-log = "logs/antismash/antismash-{config.antismash_version}/{sample}.log"
+input = ["data/interim/processed-genbank/{sample}.gbk"]
+output = [
+    "data/interim/antismash/{config.antismash_version}/{sample}/{sample}.gbk",
+    "data/interim/antismash/{config.antismash_version}/{sample}/{sample}.json",
+    "data/interim/antismash/{config.antismash_version}/{sample}/{sample}.zip",
+]
+depends_on = ["antismash_db_setup_v6"]
+log = "logs/antismash/antismash/{config.antismash_version}/antismash_{config.antismash_version}-{sample}.log"
 tags = ["bgc", "antismash"]
 shell = """
-mkdir -p logs/antismash/antismash-{config.antismash_version} data/interim/antismash/{config.antismash_version}
-antismash --cpus {threads} --genefinding-tool prodigal --fullhmmer --asf --cc-mibig --cb-general --cb-knownclusters --cb-subclusters --genefinding-gff3 --output-dir data/interim/antismash/{config.antismash_version}/{sample} --taxon {config.antismash_taxon} {input[0]} 2>> {log}
+set -euo pipefail
+LOG="logs/antismash/antismash/{config.antismash_version}/antismash_{config.antismash_version}-{sample}.log"
+OUT="data/interim/antismash/{config.antismash_version}/{sample}"
+STAGE="${OUT}.staging.$$"
+mkdir -p "$(dirname "$LOG")" "$(dirname "$OUT")"
+: > "$LOG"
+rm -rf -- "$STAGE" "$OUT"
+trap 'rm -rf -- "$STAGE"' EXIT
+mkdir -p "$STAGE"
+antismash \
+    --genefinding-tool none \
+    --database "{config.antismash_db_path}" \
+    --output-dir "$STAGE" \
+    --cb-general \
+    --cb-subclusters \
+    --cb-knownclusters \
+    -c {threads} \
+    "{input[0]}" \
+    --logfile "$LOG" \
+    2>> "$LOG"
+for ext in gbk json zip; do
+    if [ ! -s "$STAGE/{sample}.$ext" ]; then
+        echo "ERROR: antiSMASH v6 produced no expected output {sample}.$ext" >> "$LOG"
+        exit 1
+    fi
+done
+mv "$STAGE" "$OUT"
+trap - EXIT
 """
+[rules.resources]
+threads = 4
 [rules.environment]
 conda = "envs/antismash6.yaml"
 
