@@ -78,9 +78,11 @@ into `resources/mibig/`.
   space-separated list of TSV paths) with a user taxonomy TSV (`user_genome`,
   `classification` columns); no GTDB API or fallback-table download is needed.
 
-**Compute:** up to 4 CPUs per rule (`prokka`, `antismash`); no explicit
-memory limits in the workflow — antiSMASH is by far the heaviest step. Allow
-several GB of disk for the downloaded resources plus the `data/` output tree.
+**Compute:** the default path uses up to 4 CPUs per rule (`prokka`,
+`antismash`); optional gated rules declare their upstream thread requests
+(`antismash_v6` 4, `checkm` 16, `gtdbtk` 32). There are no explicit memory
+limits in the workflow — antiSMASH is by far the heaviest step. Allow several
+GB of disk for the downloaded resources plus the `data/` output tree.
 
 **Tool delivery:** conda environments declared in `main.oxoflow`
 (`envs/antismash.yaml`, `envs/prokka.yaml`, `envs/bgc_analytics.yaml`) —
@@ -129,7 +131,7 @@ attribution in [NOTICE.md](NOTICE.md).
 | gtdb_prep | `gtdb_prep` | python 3.9.18, requests 2.31.0 | identical command + wget/API fallback |
 | extract_meta_prokka | `extract_meta_prokka` | python 3.9.18, pandas 2.0.3 | identical command |
 | prokka | `prokka` | prokka 1.14.6 | identical command; `--cpus {threads}` (4) |
-| format_gbk | `format_gbk` | python 3.9.18, biopython 1.81 | strict shell, atomic output; collision repair materializes repaired records before removing the temporary GBK, validates LOCUS layout without unchecked indexes, and supports reproducible `SOURCE_DATE_EPOCH` |
+| format_gbk | `format_gbk` | python 3.9.18, biopython 1.81 | strict shell, atomic output; collision repair materializes repaired records before removing the temporary GBK, validates LOCUS layout without unchecked indexes; `Run date` defaults to the input GBK mtime (UTC) and is overridable with `SOURCE_DATE_EPOCH` for reproducible bytes |
 | antismash_db_setup | `antismash_db_setup` / `antismash_db_setup_v6` | antiSMASH 7.1.0 / 6.x | v7 rule keeps upstream `--prepare-data`; v6 rule (`antismash_db_setup_v6`) uses `--check-prereqs --databases` and v6 database paths; both strict shells. Optional `skip_antismash_db_setup=true` skips the download rule and uses a pre-staged prepared DB at `antismash_db_path` (default false = upstream) |
 | antismash | `antismash` | antiSMASH 7.1.0 | v7 branch, fail-closed status capture (`set -euo pipefail`), fresh staging output dir, validates GBK/JSON/ZIP before atomic install; `--reuse-result` only from a validated prior JSON copied under its original `{sample}.json` basename (antiSMASH names its outputs from that basename) and only the two documented reuse errors trigger a fresh retry; zero-region runs still emit all three declared files (`areas: []` in JSON); stale outputs never survive failure |
 | copy_antismash | `copy_antismash` | bash/coreutils | strict shell; atomically replaces output dir and validates every symlink targets an existing source (stale links removed) |

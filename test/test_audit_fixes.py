@@ -150,6 +150,117 @@ fi
         self.assertEqual(list((self.work / "resources").glob(".checkm.staging.*")), [])
 
 
+class CheckmRuleTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.work = make_workdir(self.root / "work")
+        (self.work / "resources/checkm").mkdir(parents=True)
+        (self.work / "resources/checkm/VERSION").write_text("checkm\n")
+        (self.work / "data/interim/fasta").mkdir(parents=True)
+        (self.work / "data/interim/fasta/S1.fna").write_text("S1_OLD\n")
+        (self.work / "data/interim/fasta/S2.fna").write_text("S2_KEEP\n")
+        self.log = self.work / "checkm.log"
+        write_executable(
+            self.work / "bin/checkm",
+            """#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\\n' "$*" >> "$STUB_CHECKM_LOG"
+mode="${STUB_CHECKM_MODE:-ok}"
+if [ "$mode" = "fail" ]; then exit 9; fi
+if [ "$mode" = "zero" ]; then exit 0; fi
+args=("$@")
+n=${#args[@]}
+fna="${args[$((n-2))]}"
+proj="${args[$((n-1))]}"
+if [ "${STUB_FAIL_IF_PROJECT:-0}" = "1" ] && [ -d "$proj" ]; then
+  echo "stale CheckM project dir present: $proj" >&2
+  exit 10
+fi
+mkdir -p "$proj/storage"
+summary="$proj/storage/bin_stats_ext.tsv"
+printf 'genome\\tstats\\n' > "$summary"
+for f in "$fna"/*.fna; do
+  [ -f "$f" ] || continue
+  name="$(basename "$f" .fna)"
+  : > "$proj/$name.marker"
+  printf '%s\\t%s\\n' "$name" "$(tr '\\n' ' ' < "$f")" >> "$summary"
+done
+""",
+        )
+        self.cmd, _ = render_command("checkm", {"run_checkm": True})
+        self.out = self.work / "data/interim/checkm/genomes/storage/bin_stats_ext.tsv"
+        self.fna_dir = self.work / "data/interim/checkm/genomes_fna"
+        self.project_dir = self.work / "data/interim/checkm/genomes"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_rerun_removes_stale_inputs_and_project_cache(self):
+        first = run_rule(
+            self.work,
+            self.cmd,
+            env={"STUB_CHECKM_LOG": self.log},
+        )
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertIn("S1_OLD", self.out.read_text())
+        self.assertIn("S2_KEEP", self.out.read_text())
+        self.assertEqual(
+            sorted(p.name for p in self.fna_dir.iterdir()), ["S1.fna", "S2.fna"]
+        )
+        self.assertTrue((self.project_dir / "S2.marker").exists())
+
+        (self.work / "data/interim/fasta/S2.fna").unlink()
+        (self.work / "data/interim/fasta/S1.fna").write_text("S1_NEW\n")
+        second = run_rule(
+            self.work,
+            self.cmd,
+            env={
+                "STUB_CHECKM_LOG": self.log,
+                "STUB_FAIL_IF_PROJECT": "1",
+            },
+        )
+        self.assertEqual(second.returncode, 0, second.stderr)
+        summary = self.out.read_text()
+        self.assertIn("S1_NEW", summary)
+        self.assertNotIn("S2", summary)
+        self.assertEqual(
+            sorted(p.name for p in self.fna_dir.iterdir()), ["S1.fna"]
+        )
+        self.assertFalse((self.project_dir / "S2.marker").exists())
+        self.assertTrue((self.project_dir / "S1.marker").exists())
+
+    def test_zero_output_exit_0_fails_closed_and_removes_stale_dirs(self):
+        first = run_rule(
+            self.work,
+            self.cmd,
+            env={"STUB_CHECKM_LOG": self.log},
+        )
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertTrue(self.out.is_file())
+        proc = run_rule(
+            self.work,
+            self.cmd,
+            env={"STUB_CHECKM_LOG": self.log, "STUB_CHECKM_MODE": "zero"},
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertFalse(self.out.exists())
+        self.assertFalse(self.project_dir.exists())
+        self.assertFalse(self.fna_dir.exists())
+
+    def test_nonzero_tool_failure_removes_outputs(self):
+        proc = run_rule(
+            self.work,
+            self.cmd,
+            env={"STUB_CHECKM_LOG": self.log, "STUB_CHECKM_MODE": "fail"},
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertFalse(self.out.exists())
+        self.assertFalse(self.project_dir.exists())
+        self.assertFalse(self.fna_dir.exists())
+        self.assertTrue(self.log.exists())
+
+
 class GtdbtkTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -205,15 +316,31 @@ fi
 set -euo pipefail
 printf '%s\\n' "$*" >> "$STUB_GTDB_LOG"
 printf 'GTDBTK_DATA_PATH=%s\\n' "${GTDBTK_DATA_PATH:-}" >> "$STUB_GTDB_LOG"
+mode="${STUB_GTDB_MODE:-ok}"
+if [ "$mode" = "fail" ]; then exit 9; fi
+if [ "$mode" = "zero" ]; then exit 0; fi
 out=""
+gdir=""
 args=("$@")
 for ((i=0; i<${#args[@]}; i++)); do
-  if [ "${args[$i]}" = "--out_dir" ]; then
-    out="${args[$((i+1))]}"
-  fi
+  case "${args[$i]}" in
+    --out_dir) out="${args[$((i+1))]}" ;;
+    --genome_dir) gdir="${args[$((i+1))]}" ;;
+  esac
 done
-mkdir -p "$out/classify"
-printf 'user_genome\\tclassification\\nS1\\td__Bacteria\\n' > "$out/classify/gtdbtk.bac120.summary.tsv"
+if [ "${STUB_FAIL_IF_CACHED:-0}" = "1" ] && [ -e "$out/marker_genes" ]; then
+  echo "stale GTDB-Tk marker cache present: $out/marker_genes" >&2
+  exit 10
+fi
+mkdir -p "$out/classify" "$out/marker_genes"
+summary="$out/classify/gtdbtk.bac120.summary.tsv"
+printf 'user_genome\\tclassification\\n' > "$summary"
+for f in "$gdir"/*.fna; do
+  [ -f "$f" ] || continue
+  name="$(basename "$f" .fna)"
+  : > "$out/marker_genes/$name"
+  printf '%s\\t%s\\n' "$name" "$(tr '\\n' ' ' < "$f")" >> "$summary"
+done
 """,
         )
 
@@ -313,6 +440,74 @@ printf 'user_genome\\tclassification\\nS1\\td__Bacteria\\n' > "$out/classify/gtd
         self.assertFalse(
             (self.work / "data/interim/gtdbtk/genomes/gtdbtk.bac120.summary.tsv").exists()
         )
+        self.assertFalse(
+            self.gtdb_log.exists(),
+            "gtdbtk must fail on the missing DB before invoking classify_wf",
+        )
+
+    def _setup_classify_inputs(self):
+        (self.work / "resources/gtdbtk").mkdir(parents=True)
+        (self.work / "resources/gtdbtk/VERSION").write_text("r220\n")
+        (self.work / "data/interim/fasta").mkdir(parents=True)
+        (self.work / "data/interim/fasta/S1.fna").write_text("S1_OLD\n")
+        (self.work / "data/interim/fasta/S2.fna").write_text("S2_KEEP\n")
+        return render_command("gtdbtk", {"run_gtdbtk": True})[0]
+
+    def test_classify_rerun_removes_stale_inputs_outputs_and_prodigal_cache(self):
+        cmd = self._setup_classify_inputs()
+        out = self.work / "data/interim/gtdbtk/genomes/gtdbtk.bac120.summary.tsv"
+        input_dir = self.work / "data/interim/gtdbtk/genomes/input"
+        marker_dir = self.work / "data/interim/gtdbtk/genomes/out/marker_genes"
+        first = run_rule(self.work, cmd, env={"STUB_GTDB_LOG": self.gtdb_log})
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertIn("S1_OLD", out.read_text())
+        self.assertIn("S2_KEEP", out.read_text())
+        self.assertEqual(sorted(p.name for p in input_dir.iterdir()),
+                         ["S1.fna", "S2.fna"])
+        self.assertTrue(marker_dir.is_dir())
+
+        (self.work / "data/interim/fasta/S2.fna").unlink()
+        (self.work / "data/interim/fasta/S1.fna").write_text("S1_NEW\n")
+        second = run_rule(
+            self.work,
+            cmd,
+            env={
+                "STUB_GTDB_LOG": self.gtdb_log,
+                "STUB_FAIL_IF_CACHED": "1",
+            },
+        )
+        self.assertEqual(second.returncode, 0, second.stderr)
+        summary = out.read_text()
+        self.assertIn("S1_NEW", summary)
+        self.assertNotIn("S2", summary)
+        self.assertEqual(sorted(p.name for p in input_dir.iterdir()), ["S1.fna"])
+        self.assertFalse((marker_dir / "S2").exists())
+
+    def test_zero_output_exit_0_fails_closed_and_clears_stale(self):
+        cmd = self._setup_classify_inputs()
+        out = self.work / "data/interim/gtdbtk/genomes/gtdbtk.bac120.summary.tsv"
+        first = run_rule(self.work, cmd, env={"STUB_GTDB_LOG": self.gtdb_log})
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertTrue(out.is_file())
+        proc = run_rule(
+            self.work,
+            cmd,
+            env={"STUB_GTDB_LOG": self.gtdb_log, "STUB_GTDB_MODE": "zero"},
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertFalse(out.exists())
+        self.assertFalse((self.work / "data/interim/gtdbtk/genomes").exists())
+
+    def test_nonzero_tool_failure_removes_rule_dirs(self):
+        cmd = self._setup_classify_inputs()
+        proc = run_rule(
+            self.work,
+            cmd,
+            env={"STUB_GTDB_LOG": self.gtdb_log, "STUB_GTDB_MODE": "fail"},
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertFalse((self.work / "data/interim/gtdbtk/genomes").exists())
+        self.assertTrue(self.gtdb_log.exists())
 
 
 class AntismashV6Tests(unittest.TestCase):
@@ -561,13 +756,17 @@ class FormatGenbankMetaTests(unittest.TestCase):
             "//\n"
         )
 
-    def run_format(self, text, name="input.gbk", epoch="0"):
+    def run_format(self, text, name="input.gbk", epoch="0", mtime=None):
         gbk = self.root / name
         gbk.write_text(text)
+        if mtime is not None:
+            os.utime(gbk, (mtime, mtime))
         out = self.root / f"{name}.out.gbk"
         env = os.environ.copy()
         if epoch is not None:
             env["SOURCE_DATE_EPOCH"] = str(epoch)
+        else:
+            env.pop("SOURCE_DATE_EPOCH", None)
         proc = subprocess.run(
             [
                 python_bin(),
@@ -603,6 +802,39 @@ class FormatGenbankMetaTests(unittest.TestCase):
         self.assertEqual(proc3.returncode, 0, proc3.stderr)
         self.assertNotEqual(text, out3.read_text())
 
+    def test_default_run_date_is_input_mtime_deterministic(self):
+        proc, out, _ = self.run_format(
+            self.standard_gbk(), "mtime.gbk", epoch=None, mtime=1234567890
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        text = out.read_text()
+        self.assertIn("Run date     :: 2009-02-13 23:31:30", text)
+        proc2, out2, _ = self.run_format(
+            self.standard_gbk(), "mtime2.gbk", epoch=None, mtime=1234567890
+        )
+        self.assertEqual(proc2.returncode, 0, proc2.stderr)
+        self.assertEqual(text, out2.read_text())
+
+    def test_definition_containing_source_word_does_not_break_repair(self):
+        n = 7777
+        text = (
+            f"LOCUS       NZ_JABAQG030000001.1{n} bp    DNA     linear   04-FEB-2022\n"
+            "DEFINITION  source metadata test.\n"
+            "ACCESSION   NZ_JABAQG030000001\n"
+            "VERSION     NZ_JABAQG030000001.1\n"
+            "FEATURES             Location/Qualifiers\n"
+            f"     source          1..{n}\n"
+            '                     /organism="Test bacterium"\n'
+            "ORIGIN\n"
+            f"        1 {'a' * n}\n"
+            "//\n"
+        )
+        proc, out, _ = self.run_format(text, "defsource.gbk")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("Original ID  :: NZ_JABAQG030000001.1", out.read_text())
+        change_log = json.loads((self.root / "S1-change_log.json").read_text())
+        self.assertEqual(int(change_log["0"]["length"]), n)
+
     def test_collision_repair_parses_and_records_original_id(self):
         proc, out, _ = self.run_format(self.collision_gbk(), "col.gbk")
         self.assertEqual(proc.returncode, 0, proc.stderr)
@@ -623,12 +855,14 @@ class FormatGenbankMetaTests(unittest.TestCase):
 
     def test_stale_repair_file_is_ignored(self):
         (self.root / "S1-change_log.gbk").write_text("not a genbank file\n")
+        (self.root / "S1-change_log.json").write_text('{"stale": true}\n')
         proc, out, _ = self.run_format(self.standard_gbk(), "stale.gbk")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertTrue(out.is_file())
         self.assertGreater(out.stat().st_size, 0)
         self.assertIn("BGCflow-Data-START", out.read_text())
         self.assertFalse((self.root / "S1-change_log.gbk").exists())
+        self.assertFalse((self.root / "S1-change_log.json").exists())
 
     def test_malformed_locus_does_not_keyerror(self):
         malformed = (

@@ -56,12 +56,13 @@ def get_version(version):
     return version
 
 
-def get_run_date():
-    """Return a reproducible run date when SOURCE_DATE_EPOCH is supplied.
+def get_run_date(gbk_in_path):
+    """Return a deterministic run date for the comment field.
 
-    The comment is provenance metadata, so an unset SOURCE_DATE_EPOCH keeps
-    the upstream behavior (current local time). Build/test callers can pin
-    the comment bytes with SOURCE_DATE_EPOCH.
+    SOURCE_DATE_EPOCH is honored when supplied. Otherwise the source GBK's
+    mtime (UTC) is used so identical inputs produce identical metadata bytes
+    and reruns cannot silently change the comment; a missing/unreadable file
+    falls back to the epoch rather than wall-clock time.
     """
     source_date_epoch = os.environ.get("SOURCE_DATE_EPOCH")
     if source_date_epoch is not None:
@@ -71,10 +72,19 @@ def get_run_date():
             ).strftime("%Y-%m-%d %H:%M:%S")
         except (TypeError, ValueError, OSError):
             logging.warning(
-                "Invalid SOURCE_DATE_EPOCH=%r; using current time",
+                "Invalid SOURCE_DATE_EPOCH=%r; using source mtime",
                 source_date_epoch,
             )
-    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    try:
+        mtime = Path(gbk_in_path).stat().st_mtime
+        return datetime.fromtimestamp(mtime, tz=timezone.utc).strftime(
+            "%Y-%m-%d %H:%M:%S"
+        )
+    except OSError:
+        logging.warning("Cannot stat input GBK %r; using epoch date", gbk_in_path)
+        return datetime.fromtimestamp(0, tz=timezone.utc).strftime(
+            "%Y-%m-%d %H:%M:%S"
+        )
 
 
 def add_bgcflow_comments(gbk_in_path, version, json_path, genome_id, gbk_out_path):
@@ -102,13 +112,13 @@ def add_bgcflow_comments(gbk_in_path, version, json_path, genome_id, gbk_out_pat
     except FileNotFoundError:
         pass
 
+    change_log_path = Path(gbk_in_path).parent / f"{genome_id}-change_log.json"
     change_log = {}
     try:
         records = list(SeqIO.parse(gbk_in_path, "genbank"))
     except ValueError as e:
         logging.warning(f"Parsing fail: {e}")
         logging.info("Attempting to fix genbank file...")
-        change_log_path = Path(gbk_in_path).parent / f"{genome_id}-change_log.json"
         change_log = correct_collided_headers(
             gbk_in_path, genome_id, temp_gbk, json_dump=change_log_path
         )
@@ -122,6 +132,13 @@ def add_bgcflow_comments(gbk_in_path, version, json_path, genome_id, gbk_out_pat
                 temp_gbk.unlink()
             except FileNotFoundError:
                 pass
+
+    if not change_log:
+        # A valid input with no collision must not inherit an old repair log.
+        try:
+            change_log_path.unlink()
+        except FileNotFoundError:
+            pass
 
     if not records:
         raise ValueError(
@@ -144,7 +161,7 @@ def add_bgcflow_comments(gbk_in_path, version, json_path, genome_id, gbk_out_pat
         "Run date     :: {date}\n"
     ).format(
         version=version,
-        date=get_run_date(),
+        date=get_run_date(gbk_in_path),
     )
 
     new_records = []
@@ -228,17 +245,26 @@ def get_record_headers(gbk_in_path):
     """
     record_headers = {}
 
-    # Find all headers
+    # Find all headers. Match the feature-table line's first token exactly
+    # (a leading-whitespace "source" feature) rather than substring matching
+    # arbitrary text such as "source" inside a DEFINITION line.
     with open(gbk_in_path, "r") as file:
         logging.info(f"Reading file as text: {gbk_in_path}")
-        ctr = 0
+        ctr = -1
         for line in file:
             if line.startswith("LOCUS"):
+                ctr += 1
                 record_headers[ctr] = {"original_header": line}
-            if "source" in line and ctr in record_headers:
-                length = line.split()[-1].split("..")[-1]
-                record_headers[ctr]["length"] = length
-                ctr = ctr + 1
+                continue
+            tokens = line.split()
+            if (
+                ctr >= 0
+                and len(tokens) >= 2
+                and tokens[0] == "source"
+                and line[:1].isspace()
+                and "length" not in record_headers[ctr]
+            ):
+                record_headers[ctr]["length"] = tokens[-1].split("..")[-1]
     logging.debug(f"Found {len(record_headers)} records.")
 
     # Check for collided headers. A normal LOCUS line has the sequence

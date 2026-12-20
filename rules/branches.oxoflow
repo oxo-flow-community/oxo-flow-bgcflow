@@ -234,12 +234,51 @@ log = "logs/checkm/checkm_{config.project}.log"
 tags = ["qc", "genome"]
 shell = """
 set -euo pipefail
-mkdir -p logs/checkm data/interim/checkm/{config.project}_fna
-rm -f -- data/interim/checkm/{config.project}/storage/bin_stats_ext.tsv
-cp data/interim/fasta/*.fna data/interim/checkm/{config.project}_fna/
-checkm lineage_wf -t {threads} --reduced_tree -x fna data/interim/checkm/{config.project}_fna data/interim/checkm/{config.project} >> {log} 2>&1
-test -s data/interim/checkm/{config.project}/storage/bin_stats_ext.tsv
+PROJECT="{config.project}"
+case "$PROJECT" in
+  ''|*/*|.*|*..*)
+    echo "ERROR: unsafe project name for CheckM: $PROJECT" >&2
+    exit 1
+    ;;
+esac
+LOG="logs/checkm/checkm_${PROJECT}.log"
+PROJECT_DIR="data/interim/checkm/$PROJECT"
+FNA_DIR="data/interim/checkm/${PROJECT}_fna"
+OUT="$PROJECT_DIR/storage/bin_stats_ext.tsv"
+mkdir -p logs/checkm
+: > "$LOG"
+cleanup() {
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    rm -rf -- "$PROJECT_DIR" "$FNA_DIR"
+  fi
+}
+trap cleanup EXIT
+# Clear every rule-owned input/output directory; otherwise stale FASTAs and
+# old lineage results leak into a rerun with a changed sample set.
+rm -rf -- "$PROJECT_DIR" "$FNA_DIR"
+mkdir -p "$FNA_DIR"
+fasta_count=0
+for f in {input}; do
+  if [ -f "$f" ]; then
+    cp "$f" "$FNA_DIR/"
+    fasta_count=$((fasta_count + 1))
+  fi
+done
+if [ "$fasta_count" -eq 0 ]; then
+  echo "ERROR: no genome FASTA inputs resolved for CheckM" >> "$LOG"
+  exit 1
+fi
+checkm lineage_wf -t {threads} --reduced_tree -x fna "$FNA_DIR" "$PROJECT_DIR" >> "$LOG" 2>&1
+if [ ! -s "$OUT" ]; then
+  echo "ERROR: checkm lineage_wf produced no summary: $OUT" >> "$LOG"
+  exit 1
+fi
+test -s "$OUT"
+trap - EXIT
 """
+[rules.resources]
+threads = 16
 [rules.environment]
 conda = "envs/checkm.yaml"
 
@@ -305,12 +344,33 @@ log = "logs/gtdbtk/gtdbtk_{config.project}.log"
 tags = ["taxonomy", "gtdbtk"]
 shell = """
 set -euo pipefail
-LOG="logs/gtdbtk/gtdbtk_{config.project}.log"
-OUT="data/interim/gtdbtk/{config.project}/gtdbtk.bac120.summary.tsv"
+PROJECT="{config.project}"
+case "$PROJECT" in
+  ''|*/*|.*|*..*)
+    echo "ERROR: unsafe project name for GTDB-Tk: $PROJECT" >&2
+    exit 1
+    ;;
+esac
+LOG="logs/gtdbtk/gtdbtk_${PROJECT}.log"
+PROJECT_DIR="data/interim/gtdbtk/$PROJECT"
+OUT="$PROJECT_DIR/gtdbtk.bac120.summary.tsv"
 DB="$PWD/resources/gtdbtk"
-mkdir -p logs/gtdbtk data/interim/gtdbtk/{config.project}/input
+TMP_OUT="${OUT}.tmp.$$"
+mkdir -p logs/gtdbtk
 : > "$LOG"
-rm -f -- "$OUT"
+cleanup() {
+  rc=$?
+  rm -f -- "$TMP_OUT"
+  if [ "$rc" -ne 0 ]; then
+    rm -rf -- "$PROJECT_DIR"
+  fi
+}
+trap cleanup EXIT
+# Clear ALL rule-owned inputs/results, including GTDB-Tk's
+# out/marker_genes/<gid> Prodigal cache, which otherwise survives --force and
+# can be reused for a changed input FASTA.
+rm -rf -- "$PROJECT_DIR"
+mkdir -p "$PROJECT_DIR/input"
 if [ ! -d "$DB" ] || [ -z "$(find "$DB" -mindepth 1 -print -quit)" ]; then
   echo "ERROR: GTDB-Tk database missing or empty at $DB" >> "$LOG"
   exit 1
@@ -318,20 +378,30 @@ fi
 # Upstream sets GTDBTK_DATA_PATH in the env post-deploy; oxo-flow conda envs
 # have no post-deploy hook, so bind it for this rule.
 export GTDBTK_DATA_PATH="$DB"
+fasta_count=0
 for f in {input}; do
   if [ -f "$f" ]; then
-    cp "$f" data/interim/gtdbtk/{config.project}/input/
+    cp "$f" "$PROJECT_DIR/input/"
+    fasta_count=$((fasta_count + 1))
   fi
 done
-gtdbtk classify_wf --genome_dir data/interim/gtdbtk/{config.project}/input --out_dir data/interim/gtdbtk/{config.project}/out -x fna --cpus {threads} --pplacer_cpus 1 --skip_ani_screen >> "$LOG" 2>&1
-SUMMARY="data/interim/gtdbtk/{config.project}/out/classify/gtdbtk.bac120.summary.tsv"
+if [ "$fasta_count" -eq 0 ]; then
+  echo "ERROR: no genome FASTA inputs resolved for GTDB-Tk" >> "$LOG"
+  exit 1
+fi
+gtdbtk classify_wf --genome_dir "$PROJECT_DIR/input" --out_dir "$PROJECT_DIR/out" -x fna --cpus {threads} --pplacer_cpus 1 --skip_ani_screen >> "$LOG" 2>&1
+SUMMARY="$PROJECT_DIR/out/classify/gtdbtk.bac120.summary.tsv"
 if [ ! -s "$SUMMARY" ]; then
   echo "ERROR: gtdbtk classify_wf produced no summary: $SUMMARY" >> "$LOG"
   exit 1
 fi
-cp "$SUMMARY" "$OUT"
+cp "$SUMMARY" "$TMP_OUT"
+mv "$TMP_OUT" "$OUT"
 test -s "$OUT"
+trap - EXIT
 """
+[rules.resources]
+threads = 32
 [rules.environment]
 conda = "envs/gtdbtk.yaml"
 
@@ -683,6 +753,8 @@ done
 mv "$STAGE" "$OUT"
 trap - EXIT
 """
+[rules.resources]
+threads = 4
 [rules.environment]
 conda = "envs/antismash6.yaml"
 
