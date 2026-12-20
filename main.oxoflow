@@ -25,7 +25,7 @@ samples_csv = "config/samples.csv"     # sample table (upstream: config/<project
 input_type = "fna"                     # upstream get_input_location(): fna | gbk
 # antiSMASH (upstream rule_parameters.antismash + envs/antismash.yaml)
 antismash_major = "7"                  # 6 or 7 (selects the v6/v7 rule branches)
-antismash_version = "7.1.0"            # matches envs/antismash.yaml bioconda::antismash=7.1.0
+antismash_version = "7.1.0"            # matches envs/antismash.yaml bioconda::antismash=7.1.0 (set e.g. 6.1.1 with antismash_major=6)
 antismash_db_path = "resources/antismash_db"   # upstream resources_path.antismash_db
 # When true, skip antismash_db_setup and use a pre-staged, already-prepared
 # antiSMASH database directory at antismash_db_path (e.g. staged under
@@ -116,17 +116,42 @@ path = "rules/branches.oxoflow"
 name = "copy_custom_fasta"
 description = "Copy user-provided genome FASTA files into the interim fasta directory"
 when = "config.input_type == 'fna'"
-input = ["{config.raw_dir}/fasta/{sample}.fna"]
+# Resolve the raw input in the shell so all documented FASTA extensions
+# (.fna, .fasta, .fa) are accepted; upstream resolves per-sample input_file
+# paths from its sample table, while oxo-flow's static input pattern only
+# names one extension.
+input = []
 output = ["data/interim/fasta/{sample}.fna"]
 log = "logs/prokka/copy_custom_fasta/copy_custom_fasta-{sample}.log"
 tags = ["input", "genomes"]
 shell = """
-mkdir -p logs/prokka/copy_custom_fasta
-if [[ {input} == *.fna || {input} == *.fasta || {input} == *.fa ]]
-then
-    cp {input} {output} 2>> logs/prokka/copy_custom_fasta/copy_custom_fasta-{sample}.log
-else
-    echo "ERROR: Wrong Extension:" {input} >> logs/prokka/copy_custom_fasta/copy_custom_fasta-{sample}.log
+set -euo pipefail
+LOG="logs/prokka/copy_custom_fasta/copy_custom_fasta-{sample}.log"
+OUT="{output[0]}"
+mkdir -p "$(dirname "$LOG")" "$(dirname "$OUT")"
+: > "$LOG"
+rm -f -- "$OUT"
+matches=0
+src=""
+for ext in fna fasta fa; do
+    candidate="{config.raw_dir}/fasta/{sample}.$ext"
+    if [ -f "$candidate" ]; then
+        matches=$((matches + 1))
+        src="$candidate"
+    fi
+done
+if [ "$matches" -eq 0 ]; then
+    echo "ERROR: no genome FASTA found for {sample} under {config.raw_dir}/fasta (.fna/.fasta/.fa)" >> "$LOG"
+    exit 1
+fi
+if [ "$matches" -gt 1 ]; then
+    echo "ERROR: multiple genome FASTA files found for {sample} under {config.raw_dir}/fasta; keep one of .fna/.fasta/.fa" >> "$LOG"
+    exit 1
+fi
+cp "$src" "$OUT" 2>> "$LOG"
+if [ ! -s "$OUT" ]; then
+    rm -f -- "$OUT"
+    echo "ERROR: copied genome FASTA is missing or empty: $OUT" >> "$LOG"
     exit 1
 fi
 """
@@ -228,9 +253,15 @@ output = ["data/interim/processed-genbank/{sample}.gbk"]
 log = "logs/prokka/format_gbk/format_gbk-{sample}.log"
 tags = ["annotation"]
 shell = """
-mkdir -p logs/prokka/format_gbk
-python scripts/format_genbank_meta.py {input[0]} \
-    {config.bgcflow_version} {input[1]} {sample} {output[0]} 2> logs/prokka/format_gbk/format_gbk-{sample}.log
+set -euo pipefail
+LOG="logs/prokka/format_gbk/format_gbk-{sample}.log"
+OUT="{output[0]}"
+mkdir -p "$(dirname "$LOG")" "$(dirname "$OUT")"
+: > "$LOG"
+rm -f -- "$OUT"
+python scripts/format_genbank_meta.py "{input[0]}" \
+    "{config.bgcflow_version}" "{input[1]}" "{sample}" "$OUT" 2> "$LOG"
+test -s "$OUT"
 """
 
 [rules.environment]
@@ -242,8 +273,8 @@ conda = "envs/bgc_analytics.yaml"
 
 [[rules]]
 name = "antismash_db_setup"
-description = "Download the antiSMASH databases and prepare them (upstream antismash_db_setup v7)"
-when = "!config.skip_antismash_db_setup"
+description = "Download the antiSMASH v7 databases and prepare them (upstream antismash_db_setup v7)"
+when = "!config.skip_antismash_db_setup && config.antismash_major != '6'"
 output = [
     "{config.antismash_db_path}/as-js/0.13",
     "{config.antismash_db_path}/clusterblast",
@@ -261,10 +292,13 @@ output = [
 log = "logs/antismash/antismash_db_setup.log"
 tags = ["antismash", "database"]
 shell = """
-mkdir -p logs/antismash
-download-antismash-databases --database-dir {config.antismash_db_path} >> logs/antismash/antismash_db_setup.log 2>&1
-antismash --version >> logs/antismash/antismash_db_setup.log
-antismash --database {config.antismash_db_path} --prepare-data >> logs/antismash/antismash_db_setup.log 2>&1
+set -euo pipefail
+LOG="logs/antismash/antismash_db_setup.log"
+mkdir -p "$(dirname "$LOG")"
+: > "$LOG"
+download-antismash-databases --database-dir "{config.antismash_db_path}" >> "$LOG" 2>&1
+antismash --version >> "$LOG" 2>&1
+antismash --database "{config.antismash_db_path}" --prepare-data >> "$LOG" 2>&1
 """
 
 [rules.environment]
@@ -405,7 +439,7 @@ input = [
     "data/interim/antismash/{config.antismash_version}/{sample}/{sample}.zip",
 ]
 output = ["data/processed/{group}/antismash/{config.antismash_version}/{sample}"]
-depends_on = ["antismash"]
+depends_on = ["antismash", "antismash_v6"]
 log = "logs/antismash/copy_antismash/copy_antismash_{config.antismash_version}-{sample}-{group}.log"
 tags = ["antismash"]
 shell = """
