@@ -500,8 +500,17 @@ output = ["data/interim/antismash/{config.antismash_version}/{sample}_bgc_counts
 log = "logs/bgc_analytics/bgc_counts/as_{config.antismash_version}_{sample}.log"
 tags = ["antismash", "bgc"]
 shell = """
-mkdir -p logs/bgc_analytics/bgc_counts
-python scripts/get_bgc_counts.py {input[0]} {sample} {output[0]} 2>> logs/bgc_analytics/bgc_counts/as_{config.antismash_version}_{sample}.log
+set -euo pipefail
+LOG="logs/bgc_analytics/bgc_counts/as_{config.antismash_version}_{sample}.log"
+OUT="{output[0]}"
+OUT_TMP="${OUT}.tmp.$$"
+mkdir -p "$(dirname "$LOG")" "$(dirname "$OUT")"
+trap 'rm -f "$OUT_TMP"' EXIT
+rm -f "$OUT" "$OUT_TMP"
+python scripts/get_bgc_counts.py {input[0]} {sample} "$OUT_TMP" 2>> "$LOG"
+[ -s "$OUT_TMP" ] || { echo "ERROR: bgc_count produced no output" >> "$LOG"; exit 1; }
+mv "$OUT_TMP" "$OUT"
+trap - EXIT
 """
 
 [rules.environment]
@@ -516,8 +525,17 @@ temp_output = ["data/interim/antismash/{config.antismash_version}/{sample}_bgc_o
 log = "logs/bgc_analytics/bgc_overview/as_{config.antismash_version}_{sample}.log"
 tags = ["antismash", "bgc"]
 shell = """
-mkdir -p logs/bgc_analytics/bgc_overview
-python scripts/get_antismash_overview.py {input[0]} {output[0]} {sample} 2>> logs/bgc_analytics/bgc_overview/as_{config.antismash_version}_{sample}.log
+set -euo pipefail
+LOG="logs/bgc_analytics/bgc_overview/as_{config.antismash_version}_{sample}.log"
+OUT="{output[0]}"
+OUT_TMP="${OUT}.tmp.$$"
+mkdir -p "$(dirname "$LOG")" "$(dirname "$OUT")"
+trap 'rm -f "$OUT_TMP"' EXIT
+rm -f "$OUT" "$OUT_TMP"
+python scripts/get_antismash_overview.py {input[0]} "$OUT_TMP" {sample} 2>> "$LOG"
+[ -s "$OUT_TMP" ] || { echo "ERROR: antismash_overview produced no output" >> "$LOG"; exit 1; }
+mv "$OUT_TMP" "$OUT"
+trap - EXIT
 """
 
 [rules.environment]
@@ -609,7 +627,7 @@ while IFS= read -r f; do
         exit 1
     fi
 done < "$LIST_TMP"
-python scripts/bgc_downstream_prep_selection.py "$LIST_TMP" "$STAGE_DIR" 2>> "$LOG"
+python scripts/bgc_downstream_prep_selection.py "$LIST_TMP" "$STAGE_DIR" "$VERSION_DIR" 2>> "$LOG"
 cp "$LIST_TMP" "$STAGE_DIR/input_list.txt"
 
 echo "Step 2. Generate taxonomic information for dataset" >> "$LOG"
@@ -918,6 +936,77 @@ input = [
     "data/processed/{config.project}/tables/df_gtdb_meta.csv",
 ]
 output = ["data/processed/{config.project}/data_warehouse/tables/df_mibig_bgcs.parquet"]
+# Upstream csv_to_parquet waits on csv=final_outputs (every enabled
+# pipeline output). Every branch rule that writes under the project
+# processed directory (CSV tables and tool result dirs that may contain
+# CSVs) plus the main-path table producers is an explicit dependency:
+# gated-off branches are pruned by the planner, while enabled branches
+# always finish before the warehouse conversion starts.
+depends_on = [
+    "seqfu_combine",
+    "mash_convert",
+    "fastani_convert",
+    "amrfinder_gather",
+    "roary_out",
+    "write_dependency_versions",
+    "bigslice",
+    "summarize_bigslice_query",
+    "annotate_bigfam_hits",
+    "automlst_wrapper_out",
+    "deeptfactor_summary",
+    "lsabgc_ready",
+    "lsabgc_autoanalyze",
+    "prepare_alleleome",
+    "prepare_alleleome_fasta",
+    "alleleome",
+    "ppanggolin_genome",
+    "ppanggolin_genome_write_regions",
+    "ppanggolin_genome_write_stats",
+    "ppanggolin_genome_write_spots",
+    "ppanggolin_genome_draw_ucurve",
+    "ppanggolin_genome_draw_tile_plot",
+    "ppanggolin_genome_draw_tile_plot_nocloud",
+    "ppanggolin_genome_draw_spots",
+    "ppanggolin_genome_gexf",
+    "ppanggolin_genome_gene_pres_abs",
+    "ppanggolin_genome_partitions",
+    "ppanggolin_genome_projection",
+    "ppanggolin_genome_families",
+    "ppanggolin_genome_borders",
+    "ppanggolin_genome_modules",
+    "ppanggolin_genome_spot_modules",
+    "ppanggolin_genome_roary",
+    "ppanggolin_genome_roary_write_regions",
+    "ppanggolin_genome_roary_write_stats",
+    "ppanggolin_genome_roary_write_spots",
+    "ppanggolin_genome_roary_draw_ucurve",
+    "ppanggolin_genome_roary_draw_tile_plot",
+    "ppanggolin_genome_roary_draw_tile_plot_nocloud",
+    "ppanggolin_genome_roary_draw_spots",
+    "ppanggolin_genome_roary_gexf",
+    "ppanggolin_genome_roary_gene_pres_abs",
+    "ppanggolin_genome_roary_partitions",
+    "ppanggolin_genome_roary_projection",
+    "ppanggolin_genome_roary_families",
+    "ppanggolin_genome_roary_borders",
+    "ppanggolin_genome_roary_modules",
+    "ppanggolin_genome_roary_spot_modules",
+    "clinker",
+    "clinker_extract",
+    "interproscan",
+    "mmseqs2_extract",
+    "mmseqs2_extract_cog",
+    "mmseqs2_annotate_cog",
+    "mmseq_all",
+    "getphylo",
+    "create_diamond_db",
+    "get_project_metadata",
+    "antismash_overview_gather",
+    "antismash_summary",
+    "copy_log_changes",
+    "copy_mibig_table",
+    "fix_gtdb_taxonomy",
+]
 log = "logs/data_warehouse/{config.project}/convert_to_parquet.log"
 tags = ["data-warehouse"]
 shell = """

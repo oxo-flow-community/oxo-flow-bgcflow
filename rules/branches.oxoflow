@@ -761,7 +761,7 @@ conda = "envs/antismash6.yaml"
 # ------------------------------------------------------- genbank input path ----
 [[rules]]
 name = "prokka_gbk"
-description = "prokka annotation from a user-provided genbank (upstream prokka_gbk, input_type=gbk)"
+description = "prokka annotation from a user-provided genbank (port-only GBK-input branch; upstream copy_prokka_gbk is unported)"
 when = "config.input_type == 'gbk'"
 input = ["{config.raw_dir}/gbk/{sample}.gbk"]
 output = ["data/interim/prokka/{sample}/{sample}.gff"]

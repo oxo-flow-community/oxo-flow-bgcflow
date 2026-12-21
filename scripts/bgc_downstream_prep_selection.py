@@ -61,7 +61,7 @@ def _append_record_log(change_log, filename, record_log):
         change_log[filename] = [existing, record_log]
 
 
-def generate_symlink(selected_bgcs, genome_id, output_dir):
+def generate_symlink(selected_bgcs, genome_id, output_dir, recorded_output_dir=None):
     """
     Given an antiSMASH region GenBank, generate one link/file per record and
     return a change log preserving every record (single-record logs keep the
@@ -70,12 +70,19 @@ def generate_symlink(selected_bgcs, genome_id, output_dir):
     Parameters:
     selected_bgcs (str): Path to the selected BGC GenBank.
     genome_id (str): ID of the genome.
-    output_dir (str): Path to the output directory.
+    output_dir (str): Path to the output directory where links are created.
+    recorded_output_dir (str, optional): Final destination recorded in
+        ``symlink_path`` when the caller stages into a temporary directory and
+        moves it afterwards (defaults to ``output_dir``).
 
     Returns:
     dict: A dictionary containing the change log.
     """
     outpath = Path(output_dir) / genome_id
+    record_root = (
+        Path(recorded_output_dir) if recorded_output_dir is not None else Path(output_dir)
+    )
+    record_outpath = record_root / genome_id
     outpath.mkdir(parents=True, exist_ok=True)
     change_log = {}
     gbk = Path(selected_bgcs)
@@ -155,7 +162,7 @@ def generate_symlink(selected_bgcs, genome_id, output_dir):
             "record_id": record.id,
             "original_id": original_id,
             "target_path": str(gbk),
-            "symlink_path": str(link),
+            "symlink_path": str(record_outpath / new_filename),
         }
         _append_record_log(change_log, filename, record_log)
     if record_count == 0:
@@ -202,20 +209,27 @@ def _reset_output_dir(output_dir, genome_ids):
             child.unlink()
 
 
-def bgc_downstream_prep(input_file, output_dir, input_dir="."):
+def bgc_downstream_prep(input_file, output_dir, input_dir=".", final_output_dir=None):
     """
     Prepare one directory per configured genome, with exact genome matching,
     no stale links, and per-record change logs written atomically.
 
     Parameters:
     input_file (str): Path to the input list file.
-    output_dir (str): Path to the output directory.
+    output_dir (str): Path to the output directory (staging dir allowed).
     input_dir (str, optional): Base directory for relative input paths.
+    final_output_dir (str, optional): Final destination after the caller's
+        staging move; recorded as ``symlink_path`` in change logs so published
+        paths point at the installed links rather than the removed staging dir
+        (defaults to ``output_dir`` for direct callers).
 
     Returns:
     dict: The change logs keyed by genome id.
     """
     logging.info(f"Reading input file: {input_file} from {input_dir}")
+    recorded_output_dir = (
+        final_output_dir if final_output_dir is not None else output_dir
+    )
     file_paths = _load_input_paths(input_file, input_dir)
     change_log_containers = []
     input_dirs = sorted({path.parent for path in file_paths}, key=lambda p: str(p))
@@ -262,7 +276,7 @@ def bgc_downstream_prep(input_file, output_dir, input_dir="."):
             gbk_ctr = 0
             for selected_bgcs in genbanks_list:
                 region_change_log = generate_symlink(
-                    selected_bgcs, genome_id, output_dir
+                    selected_bgcs, genome_id, output_dir, recorded_output_dir
                 )
                 change_log_containers.append(
                     {"genome_id": genome_id, "value": region_change_log}
@@ -306,4 +320,18 @@ def bgc_downstream_prep(input_file, output_dir, input_dir="."):
 
 
 if __name__ == "__main__":
-    bgc_downstream_prep(sys.argv[1], sys.argv[2])
+    import argparse
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("input_file")
+    parser.add_argument("output_dir")
+    parser.add_argument(
+        "final_output_dir",
+        nargs="?",
+        default=None,
+        help="final destination recorded in change-log symlink_path values",
+    )
+    cli = parser.parse_args()
+    bgc_downstream_prep(
+        cli.input_file, cli.output_dir, final_output_dir=cli.final_output_dir
+    )
