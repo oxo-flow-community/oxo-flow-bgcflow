@@ -15,18 +15,30 @@
 - bgc_count / antismash_overview shells: strict mode, stale-output removal,
   atomic temp output, fail-closed empty output (stubbed python tool).
 - README/metadata coverage drift: metadata scope equals the rule manifest;
-  ported branches are not listed as not ported.
+  ported branches are not listed as not ported; required unported upstream
+  rules (including downstream_bgc_prep_selection) stay disclosed.
+- Python 3.9/3.10 compatibility: tomllib/tomli when available plus a built-in
+  [[rules]] fallback parser (no unconditional tomllib import; AST-checked).
 """
 
+import ast
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
-import tomllib
 import unittest
 from pathlib import Path
+
+try:  # Python >= 3.11
+    import tomllib
+except ModuleNotFoundError:  # Python 3.9 / 3.10
+    try:
+        import tomli as tomllib  # type: ignore[no-redef]
+    except ModuleNotFoundError:
+        tomllib = None
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from rule_harness import (  # noqa: E402
@@ -44,10 +56,37 @@ from rule_harness import (  # noqa: E402
 HAS_PANDAS = python_has_modules("pandas")
 
 
+def _parse_rules_fallback(path):
+    """Minimal [[rules]] parser for Python 3.9/3.10 when no TOML library is
+    installed (stdlib tomllib starts at 3.11). Extracts the fields this test
+    suite consumes (name, output, depends_on, shell); the full TOML parser is
+    used whenever available."""
+    text = Path(path).read_text()
+    rules = {}
+    for block in re.split(r"(?m)^\[\[rules\]\]\s*$", text)[1:]:
+        name_m = re.search(r'(?m)^name\s*=\s*"([^"]+)"', block)
+        if not name_m:
+            continue
+        rule = {"name": name_m.group(1)}
+        shell_m = re.search(r'(?ms)^shell\s*=\s*"""(.*?)"""', block)
+        if shell_m is None:
+            shell_m = re.search(r"(?ms)^shell\s*=\s*'''(.*?)'''", block)
+        if shell_m is not None:
+            rule["shell"] = shell_m.group(1)
+        for key in ("output", "depends_on"):
+            array_m = re.search(r"(?ms)^" + key + r"\s*=\s*\[(.*?)\]", block)
+            if array_m is not None:
+                rule[key] = re.findall(r'"([^"]*)"', array_m.group(1))
+        rules[rule["name"]] = rule
+    return rules
+
+
 def load_rules(path):
-    with open(path, "rb") as handle:
-        doc = tomllib.load(handle)
-    return {r["name"]: r for r in doc.get("rules", [])}
+    if tomllib is not None:
+        with open(path, "rb") as handle:
+            doc = tomllib.load(handle)
+        return {r["name"]: r for r in doc.get("rules", [])}
+    return _parse_rules_fallback(path)
 
 
 def all_rules():
@@ -518,12 +557,73 @@ printf '{"ok":true}\\n' > "$out"
                 self.assertEqual(list(out.parent.glob(out.name + ".tmp.*")), [])
 
 
+README_UNPORTED_REQUIRED = (
+    # Group-level gaps (fidelity-table rows)
+    "arts_extract", "arts_allhits_combine", "arts_bgctable_combine",
+    "arts_coretable_combine", "arts_final", "arts_knownhits_combine",
+    "checkm_out", "gtdbtk_fna_fail", "evaluate_gtdbtk_input", "prokka_db_setup",
+    "install_bigscape", "bigscape_no_mibig", "bigscape_to_cytoscape",
+    "copy_bigscape", "roary_reassign_pangene_categories", "eggnog_roary",
+    "eggnog_roary_result_copy", "deeptfactor_roary", "diamond_roary",
+    "cblaster_bgc_db", "antismash_sideload_gecco", "gecco_aggregate",
+    # Database subworkflow extras
+    "antismash_db_duckdb", "antismash_json_extract", "build_cdss_table",
+    "build_database", "build_dna_sequences_table", "build_regions_table",
+    "build_warehouse", "get_dbt_template",
+    # BGC selection (upstream workflow/rules/bgc_selection.smk)
+    "downstream_bgc_prep_selection",
+)
+
+METADATA_UNPORTED_REQUIRED = (
+    "metabase_install", "metabase_duckdb_plugin", "build_warehouse",
+    "patric_genome_download", "download_patric_tables", "extract_patric_meta",
+    "copy_readme", "copy_template_notebook", "mkdocs_py_report",
+    "mkdocs_rpy_report", "copy_template_rnotebook",
+    "antismash_db_duckdb", "antismash_json_extract", "build_dna_sequences_table",
+    "build_regions_table", "build_cdss_table", "get_dbt_template", "build_database",
+    "downstream_bgc_prep_selection",
+    "arts_extract", "checkm_out", "gtdbtk_fna_fail", "evaluate_gtdbtk_input",
+    "prokka_db_setup", "bigscape_no_mibig", "bigscape_to_cytoscape",
+    "copy_bigscape", "roary_reassign_pangene_categories", "eggnog_roary",
+    "eggnog_roary_result_copy", "deeptfactor_roary", "diamond_roary",
+    "cblaster_bgc_db", "antismash_sideload_gecco", "gecco_aggregate",
+)
+
+
 class DocsMetadataCoverageTest(unittest.TestCase):
     def test_metadata_scope_matches_rule_manifest(self):
         names = sorted(all_rules())
         meta = json.loads((REPO / "metadata.json").read_text())
         self.assertEqual(meta["rule_count"], len(names))
         self.assertEqual(sorted(meta["scope"]), names)
+
+    def test_unported_upstream_rules_stay_disclosed(self):
+        readme = (REPO / "README.md").read_text()
+        not_ported = readme.split("## Not ported", 1)[1].split("## Test", 1)[0]
+        section_names = set(re.findall(r"`([a-z][a-z0-9_]+)`", not_ported))
+        meta = json.loads((REPO / "metadata.json").read_text())
+        excluded_entries = meta.get("excluded", [])
+        excluded_text = " ".join(excluded_entries)
+        manifest = set(all_rules())
+        # Every required unported upstream rule must stay disclosed in both
+        # the README Not ported inventory and metadata excluded entries.
+        for name in README_UNPORTED_REQUIRED:
+            self.assertIn(name, section_names, f"README Not ported missing {name}")
+        for name in METADATA_UNPORTED_REQUIRED:
+            self.assertIn(name, excluded_text, f"metadata excluded missing {name}")
+        # No genuinely unported rule may be silently listed as a ported rule,
+        # and no ported rule may be claimed unported in the inventory.
+        self.assertEqual(sorted(section_names & manifest), [])
+        self.assertEqual(sorted(set(METADATA_UNPORTED_REQUIRED) & manifest), [])
+        # The specific regression: upstream workflow/rules/bgc_selection.smk
+        # downstream_bgc_prep_selection is NOT ported (the single-project
+        # equivalent is downstream_bgc_prep), and build_warehouse is disclosed
+        # once in metadata (not duplicated across excluded entries).
+        self.assertIn("downstream_bgc_prep_selection", section_names)
+        self.assertIn("downstream_bgc_prep_selection", excluded_text)
+        self.assertNotIn("downstream_bgc_prep_selection", manifest)
+        self.assertEqual(excluded_text.count("build_warehouse"), 1)
+        self.assertEqual(not_ported.count("build_warehouse"), 1)
 
     def test_portable_branches_are_not_listed_as_not_ported(self):
         readme = (REPO / "README.md").read_text()
@@ -545,6 +645,66 @@ class DocsMetadataCoverageTest(unittest.TestCase):
             "mmseqs2_annotate_cog",
         ):
             self.assertIn(token, meta["scope"])
+
+    def test_python39_compatible_toml_loading(self):
+        source = Path(__file__).read_text()
+        # The new test file and the shipped test/script helpers must stay
+        # Python 3.9-parseable (envs/bgc_analytics pins python=3.9.18;
+        # Ubuntu 22.04 ships 3.10).
+        ast.parse(source, feature_version=9)
+        for py in sorted(Path(REPO / "test").glob("*.py")) + sorted(
+            Path(REPO / "scripts").glob("*.py")
+        ):
+            ast.parse(py.read_text(), feature_version=9)
+        # No unconditional top-level `import tomllib` (3.11+ only).
+        tree = ast.parse(source)
+        for node in tree.body:
+            if isinstance(node, ast.Import):
+                self.assertNotIn("tomllib", [a.name for a in node.names])
+            if isinstance(node, ast.ImportFrom):
+                self.assertNotEqual(node.module, "tomllib")
+        # Fallback parser must agree with the full TOML parser on the fields
+        # used by the suite.
+        if tomllib is not None:
+            for path in (REPO / "main.oxoflow", REPO / "rules" / "branches.oxoflow"):
+                canonical = load_rules(path)
+                fallback = _parse_rules_fallback(path)
+                self.assertEqual(sorted(canonical), sorted(fallback))
+                for name, rule in canonical.items():
+                    self.assertEqual(
+                        sorted(rule.get("output", [])),
+                        sorted(fallback[name].get("output", [])),
+                        f"{name}: output mismatch",
+                    )
+                    self.assertEqual(
+                        sorted(rule.get("depends_on", [])),
+                        sorted(fallback[name].get("depends_on", [])),
+                        f"{name}: depends_on mismatch",
+                    )
+                    if "shell" in rule:
+                        self.assertTrue(fallback[name].get("shell", "").strip(), name)
+        # Simulate Python 3.9/3.10 with neither tomllib nor tomli importable:
+        # importing the test module and loading the full rule manifest must
+        # still work through the built-in fallback parser.
+        code = (
+            "import importlib.util, sys\n"
+            "sys.modules['tomllib'] = None\n"
+            "sys.modules['tomli'] = None\n"
+            "spec = importlib.util.spec_from_file_location('audit_new', sys.argv[1])\n"
+            "mod = importlib.util.module_from_spec(spec)\n"
+            "spec.loader.exec_module(mod)\n"
+            "rules = mod.all_rules()\n"
+            "assert len(rules) == 126, len(rules)\n"
+            "assert len(rules['csv_to_parquet']['depends_on']) == 63\n"
+            "assert 'set -euo pipefail' in rules['bgc_count']['shell']\n"
+            "print('fallback-ok')\n"
+        )
+        proc = subprocess.run(
+            [python_bin(), "-c", code, str(Path(__file__).resolve())],
+            capture_output=True, text=True, timeout=120,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("fallback-ok", proc.stdout)
 
 
 if __name__ == "__main__":

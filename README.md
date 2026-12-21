@@ -144,7 +144,7 @@ attribution in [NOTICE.md](NOTICE.md).
 | fix_gtdb_taxonomy | `fix_gtdb_taxonomy` | python 3.9.18, pandas 2.0.3 | strict shell; temp input cleanup via trap; atomic output rename |
 | get_mibig_table | `get_mibig_table` | python 3.9.18, pandas 2.0.3 | strict shell; optional `mibig_staged_json=<dir>` copies a pre-staged MIBiG JSON directory into `resources/mibig/json` instead of wget/extract; both branches validate JSON presence, stage extraction privately, replace outputs atomically, and remove partial outputs on failure (default empty = upstream download) |
 | copy_mibig_table | `copy_mibig_table` | bash/coreutils | identical command |
-| csv_to_parquet | `csv_to_parquet` | python 3.9.18, pandas 2.0.3, pyarrow 14.0.2 | strict shell; staged output dir; every parquet re-read and checked for non-zero size, row/column match and declared-output presence; no `touch` placeholder — conversion failure fails the rule; `depends_on` every branch rule writing under `data/processed/{project}` (CSV tables and result dirs that may contain CSVs) plus the main-path table producers, matching upstream's `csv=final_outputs` ordering so enabled-branch tables are never omitted from the warehouse |
+| csv_to_parquet | `csv_to_parquet` | python 3.9.18, pandas 2.0.3, pyarrow 14.0.2 | strict shell; staged output dir; every parquet re-read and checked for non-zero size, row/column match and declared-output presence; no `touch` placeholder — conversion failure fails the rule; `depends_on` all 63 processed-output producers (58 gated-branch rules writing under `data/processed/{project}` — CSV tables and result dirs that may contain CSVs — plus 5 main-path producers), matching upstream's `csv=final_outputs` ordering so enabled-branch tables are never omitted from the warehouse (`validate`: 126 rules / 258 dependencies) |
 | prokka_gbk | `prokka_gbk` | prokka 1.14.6 | `when = config.input_type == 'gbk'`; default copy_custom_fasta/prokka/format_gbk now gate on `'fna'` (upstream resolves the same producer overlap with input-function branching) |
 | antismash (v6 branch) | `antismash_v6` | antiSMASH 6.x | `when = config.antismash_major == '6'`, envs/antismash6.yaml (upstream antismash_v6.yaml verbatim); consumes processed GenBank, runs `--genefinding-tool none`, declares GBK/JSON/ZIP, and depends on `antismash_db_setup_v6` |
 | write_dependency_versions | `write_dependency_versions` | python 3.9.18, pyyaml 6.0.1 | `when = config.write_dependency_versions`; upstream get_dependencies.py ported as scripts/write_dependency_versions.py (metadata/dependency_versions.json, upstream output path) |
@@ -198,6 +198,8 @@ ported counterpart in this repository.
 
 - **Group-level gaps (fidelity-table rows)**: `arts_extract`, `arts_allhits_combine`, `arts_bgctable_combine`, `arts_coretable_combine`, `arts_final`, `arts_knownhits_combine`, `checkm_out`, `gtdbtk_fna_fail`, `evaluate_gtdbtk_input`, `prokka_db_setup`, `install_bigscape`, `bigscape_no_mibig`, `bigscape_to_cytoscape`, `copy_bigscape`, `roary_reassign_pangene_categories`, `eggnog_roary`, `eggnog_roary_result_copy`, `deeptfactor_roary`, `diamond_roary`, `cblaster_bgc_db`, `antismash_sideload_gecco`, `gecco_aggregate`
 
+- **BGC selection (workflow/rules/bgc_selection.smk)**: `downstream_bgc_prep_selection` (upstream `workflow/BGC` peppy multi-project entrypoint rule; NOT ported — the port's single-project equivalent is the main-path downstream_bgc_prep rule, using the same helper scripts and `datasets.tsv` registry; see the BGC-comparison header in `rules/branches.oxoflow`)
+
 - **Database (workflow/Database)**: `antismash_db_duckdb`, `antismash_json_extract`, `build_cdss_table`, `build_database`, `build_dna_sequences_table`, `build_regions_table`, `build_warehouse`, `get_dbt_template`
 
 ## Test
@@ -216,14 +218,18 @@ rerun safety, and env pin auditing. `python -m pip install pandas pyarrow
 biopython alive_progress requests PyYAML` is needed for the script-runtime
 tests; without them those tests skip and only the static/shell suite runs.
 Set `BGC_TEST_PYTHON=/path/to/python` to run them with a prepared interpreter
-(`OXO=/path/to/oxo-flow bash test/run.sh`). `test/test_audit_2026_12_21.py`
-also runs without those extras: it drives the rendered `csv_to_parquet` rule
-shell on a `run_seqfu` branch table with a JSON parquet stub (real pandas CSV
-read), the rendered `downstream_bgc_prep` rule shell with real
-`bgc_downstream_prep_selection.py` plus stub `Bio`/`alive_progress`/helper
-scripts, and stubbed `bgc_count`/`antismash_overview` failure-injection shells,
-alongside engine dry-run/plan dependency checks and README/metadata drift
-guards.
+(`OXO=/path/to/oxo-flow bash test/run.sh`). The suite is Python 3.9+
+compatible (`test/test_audit_2026_12_21.py` uses `tomllib`/`tomli` when
+available and a built-in `[[rules]]` fallback parser on Python 3.9/3.10).
+`test/test_audit_2026_12_21.py` needs only `pandas` for its 3 `csv_to_parquet`
+tests (parquet backend stubbed with JSON; real pandas CSV read), which skip when
+pandas is absent; its other 14 tests run with the standard library + engine +
+stubs (no `Bio`/`alive_progress`/`pyarrow` needed): it drives the rendered
+`csv_to_parquet` rule shell on a `run_seqfu` branch table, the rendered
+`downstream_bgc_prep` rule shell with real `bgc_downstream_prep_selection.py`
+plus stub `Bio`/`alive_progress`/helper scripts, and stubbed
+`bgc_count`/`antismash_overview` failure-injection shells, alongside engine
+dry-run/plan dependency checks and README/metadata drift guards.
 
 ## Live verification (bioinfo-wsx, oxo-flow 0.14.1, conda envs)
 
