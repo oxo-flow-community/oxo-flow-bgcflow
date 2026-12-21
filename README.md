@@ -180,7 +180,7 @@ attribution in [NOTICE.md](NOTICE.md).
 | ncbi_genome_download / extract_ncbi_information (+ patric meta rules) | `ncbi_genome_download` | ncbi-genome-download | `when = config.project_source == 'ncbi'`; deviation: bulk genus download via `--genera` (upstream fetches per-accession with `-A`); extract_ncbi_information / download_patric_tables / extract_patric_meta meta rules not ported |
 | patric_genome_download + patric meta rules | not ported | patric | per-sample source=patric; download endpoint ftp.patricbrc.org is dead (PATRIC decommissioned 2023, merged into BV-BRC; verified 550/connection-refused 2026-08) |
 | copy_custom_genbank / genbank_to_fna + genbank_to_faa / extract_meta_genbank / genbank_to_gff / copy_converted_gbk / summarize_converted_gbk | `copy_custom_genbank` / `genbank_to_fna` | python | gbk-input path (`input_type = 'gbk'`); genbank_to_fna reads the raw gbk directly (upstream uses input-function branching to avoid the producer overlap); the faa/gff/meta/summary extras not ported |
-| report rules (copy_readme, copy_template_notebook, copy_template_rnotebook, mkdocs_*_report) | not ported | jupyter/mkdocs | separate `bgcflow build report` command, not in the main Snakefile |
+| report rules (copy_readme, copy_template_notebook, copy_template_rnotebook, mkdocs_*_report) | not ported | jupyter/mkdocs | separate `workflow/Report` Snakefile entrypoint (includes `rules/report.smk`), not the main Snakefile; not ported; advertised `bgcflow build report` CLI is an unimplemented stub |
 
 Known deviations: the upstream `mlst`, `refseq_masher`, `diamond`, and
 `get_project_metadata` rules are unreachable in upstream's own default DAG
@@ -215,7 +215,7 @@ with no ported counterpart in this repository.
 - **GenBank conversion (workflow/rules/convert_genbank.smk)**: `genbank_to_faa`, `extract_meta_genbank`, `genbank_to_gff`, `copy_converted_gbk`, `summarize_converted_gbk` (only the custom-GBK copy and GBK-to-FNA conversion are ported)
 - **Group-level gaps (fidelity-table rows)**: `arts_extract`, `arts_allhits_combine`, `arts_bgctable_combine`, `arts_coretable_combine`, `arts_final`, `arts_knownhits_combine`, `checkm_out`, `gtdbtk_fna_fail`, `evaluate_gtdbtk_input`, `install_bigscape`, `bigscape_no_mibig`, `bigscape_to_cytoscape`, `copy_bigscape_zip`, `copy_bigscape`, `roary_reassign_pangene_categories`, `eggnog_roary`, `eggnog_roary_result_copy`, `deeptfactor_roary`, `diamond_roary`, `cblaster_bgc_db`, `antismash_sideload_gecco`, `gecco_aggregate` (ARTS extraction plus its 5 combine/final report rules; CheckM output, GTDB-Tk input evaluation, BiG-SCAPE no-MIBiG/cytoscape/copy variants, Roary cross-tool copies, cblaster MIBiG DB, and GECCO report rules)
 - **NCBI / PATRIC (workflow/rules/ncbi.smk + workflow/rules/patric.smk)**: `extract_ncbi_information`, `download_patric_tables`, `extract_patric_meta`, `patric_genome_download` (NCBI extraction and PATRIC download/meta rules; the PATRIC endpoint is dead, verified 550/connection-refused in 2026-08)
-- **Report (workflow/rules/report.smk)**: `copy_readme`, `copy_template_notebook`, `copy_template_rnotebook`, `mkdocs_py_report`, `mkdocs_rpy_report` (report assembly and notebook-copy rules; upstream `report.smk` has no entrypoint include)
+- **Report (workflow/rules/report.smk)**: `copy_readme`, `copy_template_notebook`, `copy_template_rnotebook`, `mkdocs_py_report`, `mkdocs_rpy_report` (report assembly and notebook-copy rules; upstream reaches them through a separate `workflow/Report` Snakemake entrypoint that includes `rules/report.smk`, not the main Snakefile; not ported; the advertised `bgcflow build report` CLI is an unimplemented stub)
 - **BGC selection (workflow/rules/bgc_selection.smk)**: `downstream_bgc_prep_selection` (upstream `workflow/BGC` peppy multi-project entrypoint rule; NOT ported — the port's main-path single-project BGC prep rule is the equivalent, using the same helper scripts and `datasets.tsv` registry; see the BGC-comparison header in `rules/branches.oxoflow`)
 - **Database (workflow/Database)**: `antismash_db_duckdb`, `antismash_json_extract`, `build_cdss_table`, `build_database`, `build_dna_sequences_table`, `build_regions_table`, `build_warehouse`, `get_dbt_template` (Database entrypoint extras; not reachable from the main Snakefile)
 - **Metabase (workflow/Metabase)**: `metabase_install`, `metabase_duckdb_plugin` (Metabase server/driver setup; separate workflow/Metabase entrypoint; upstream toolchain live-verified 2026-09-08)
@@ -236,14 +236,16 @@ rerun safety, and env pin auditing. `python -m pip install pandas pyarrow
 biopython alive_progress requests PyYAML` is needed for the script-runtime
 tests; without them those tests skip and only the static/shell suite runs.
 Set `BGC_TEST_PYTHON=/path/to/python` to run them with a prepared interpreter
-(`OXO=/path/to/oxo-flow bash test/run.sh`). The suite is Python 3.9+
+(`OXO=/path/to/oxo-flow bash test/run.sh`). The suite is Python 3.8/3.9/3.10
 compatible (`test/test_audit_2026_12_21.py` uses `tomllib`/`tomli` when
-available and a built-in `[[rules]]` fallback parser on Python 3.9/3.10).
+available and a built-in `[[rules]]` fallback parser on Python 3.8–3.10).
 `test/test_audit_2026_12_21.py` needs only `pandas` for its 3 `csv_to_parquet`
 tests (parquet backend stubbed with JSON; real pandas CSV read), which skip when
-pandas is absent; its other 16 tests run with the standard library + engine +
+pandas is absent; its other 21 tests run with the standard library + engine +
 stubs (no `Bio`/`alive_progress`/`pyarrow` needed), including the complete
-upstream-v1.1.2 rule-name sweep/disclosure guard and its mutation self-checks:
+upstream-v1.1.2 rule-name sweep/disclosure guard, the per-rule manifest
+description accuracy guard, the README sweep/NOT-ported prose and
+report-entrypoint accuracy guard, and their mutation self-checks:
 it drives the rendered
 `csv_to_parquet` rule shell on a `run_seqfu` branch table, the rendered
 `downstream_bgc_prep` rule shell with real `bgc_downstream_prep_selection.py`

@@ -19,9 +19,14 @@
   test/fixtures/upstream-v1.1.2-rules.txt) classifies every upstream rule as
   ported or explicit-unported, asserts all 50 unported rules are disclosed
   exactly once in README Not ported and metadata excluded, intersects both
-  inventories with the manifest, and mutation-tests those guards.
-- Python 3.9/3.10 compatibility: tomllib/tomli when available plus a built-in
-  [[rules]] fallback parser (no unconditional tomllib import; AST-checked).
+  inventories with the manifest, validates every manifest rule description's
+  upstream claims (port-only rules never claimed as upstream, mapped rules not
+  misnamed), validates README sweep/NOT-ported prose against the exact rule
+  counts/list and the accurate separate workflow/Report entrypoint wording, and
+  mutation-tests those guards.
+- Python 3.8/3.9/3.10 compatibility: tomllib/tomli when available plus a
+  built-in [[rules]] fallback parser (no unconditional tomllib import;
+  AST-checked).
 """
 
 import ast
@@ -60,10 +65,10 @@ HAS_PANDAS = python_has_modules("pandas")
 
 
 def _parse_rules_fallback(path):
-    """Minimal [[rules]] parser for Python 3.9/3.10 when no TOML library is
+    """Minimal [[rules]] parser for Python 3.8/3.9/3.10 when no TOML library is
     installed (stdlib tomllib starts at 3.11). Extracts the fields this test
-    suite consumes (name, output, depends_on, shell); the full TOML parser is
-    used whenever available."""
+    suite consumes (name, description, output, depends_on, shell); the full
+    TOML parser is used whenever available."""
     text = Path(path).read_text()
     rules = {}
     for block in re.split(r"(?m)^\[\[rules\]\]\s*$", text)[1:]:
@@ -71,6 +76,9 @@ def _parse_rules_fallback(path):
         if not name_m:
             continue
         rule = {"name": name_m.group(1)}
+        desc_m = re.search(r'(?m)^description\s*=\s*"([^"]*)"', block)
+        if desc_m is not None:
+            rule["description"] = desc_m.group(1)
         shell_m = re.search(r'(?ms)^shell\s*=\s*"""(.*?)"""', block)
         if shell_m is None:
             shell_m = re.search(r"(?ms)^shell\s*=\s*'''(.*?)'''", block)
@@ -573,6 +581,33 @@ PORT_ONLY_RULES = {
     "install_bigslice": "port installer for upstream bigslice",
     "prokka_gbk": "port-only GBK-input Prokka branch",
 }
+# Upstream counterpart each port-only rule is derived from (all present in the
+# v1.1.2 fixture). prokka_gbk is a port-only GBK-input wrapper; its upstream
+# counterpart copy_prokka_gbk is itself unported.
+PORT_ONLY_UPSTREAM_COUNTERPART = {
+    "antismash_v6": "antismash",
+    "antismash_db_setup_v6": "antismash_db_setup",
+    "install_amrfinder": "amrfinderplus",
+    "install_bigslice": "bigslice",
+    "prokka_gbk": "copy_prokka_gbk",
+}
+# Snake-case tokens that are prose/tooling terms, not rule names.
+NON_RULE_SNAKE_TOKENS = {"database_file"}
+NUMBER_WORDS = {
+    0: "zero", 1: "one", 2: "two", 3: "three", 4: "four", 5: "five",
+    6: "six", 7: "seven", 8: "eight", 9: "nine", 10: "ten",
+}
+WORD_NUMBERS = {word: number for number, word in NUMBER_WORDS.items()}
+UPSTREAM_CLAIM_RE = re.compile(
+    r"(?i)\bupstream(?:'s)?\s+(?:rules?\s+)?(`?)([A-Za-z_][A-Za-z0-9_]*)\1"
+)
+STALE_REPORT_CLAIM_PATTERNS = (
+    r"(?i)\bno\s+(?:Snakemake\s+|workflow\s+)?entrypoint\s+include\b",
+    r"(?i)\bno\s+(?:Snakemake\s+|workflow\s+)?entrypoint\s+includes?\b",
+    r"(?i)\bnot\s+included\s+by\s+any\s+(?:Snakemake\s+)?entrypoint\b",
+    r"(?i)\breport\.smk\b[^\n]{0,80}\bno\s+(?:Snakemake\s+)?entrypoint\b",
+    r"(?i)\breport\s+upstream\s+rules\b[^\n]{0,160}\bno\s+(?:Snakemake\s+)?entrypoint\b",
+)
 
 
 def upstream_rules_v112():
@@ -655,6 +690,331 @@ def _disclosure_errors(readme_text, excluded_entries, manifest, upstream_rules):
     return errors
 
 
+def _upstream_claim_errors(text, manifest, upstream_rules, rule_name=None):
+    """Check every `upstream <name>` claim against the upstream v1.1.2 fixture.
+
+    Port-only rules must never be claimed as upstream rules, mapped rules must
+    not misname their upstream counterpart, and unported upstream rules may
+    only be mentioned with an explicit unported/not-ported disclosure.
+    """
+    manifest = set(manifest)
+    upstream = set(upstream_rules)
+    port_only = manifest - upstream
+    unported = upstream - manifest
+    label = rule_name if rule_name is not None else "prose"
+    errors = []
+    for match in UPSTREAM_CLAIM_RE.finditer(text):
+        backticked = bool(match.group(1))
+        candidate = match.group(2)
+        if candidate in port_only:
+            errors.append(
+                f"{label}: falsely claims port-only rule {candidate} is upstream"
+            )
+        elif candidate in upstream:
+            if rule_name is not None:
+                if rule_name in port_only:
+                    expected = PORT_ONLY_UPSTREAM_COUNTERPART.get(rule_name)
+                    if candidate != expected:
+                        errors.append(
+                            f"{rule_name}: claims upstream rule {candidate}, "
+                            f"expected port-only counterpart {expected}"
+                        )
+                elif candidate != rule_name:
+                    errors.append(
+                        f"{rule_name}: misleading upstream rule name {candidate} "
+                        f"(rule name is {rule_name})"
+                    )
+            if candidate in unported and not re.search(
+                r"(?i)\b(?:unported|not\s+ported)\b", text
+            ):
+                errors.append(
+                    f"{label}: mentions unported upstream rule {candidate} "
+                    "without disclosing it is unported"
+                )
+        elif "_" in candidate or backticked:
+            errors.append(f"{label}: unknown upstream rule name {candidate!r}")
+    return errors
+
+
+def _port_only_upstream_claim_errors(text, port_only, label):
+    errors = []
+    for name in sorted(port_only):
+        patterns = (
+            r"(?i)\bupstream(?:\s+rule)?\s+`?" + re.escape(name) + r"`?\b",
+            r"(?i)`?" + re.escape(name)
+            + r"`?\s+(?:is|was)\s+(?:the\s+|a\s+|an\s+)?"
+            r"(?:ported\s+)?upstream\s+rule\b",
+        )
+        if any(re.search(pattern, text) for pattern in patterns):
+            errors.append(
+                f"{label}: falsely claims port-only rule {name} is an upstream rule"
+            )
+    return errors
+
+
+def _description_errors(rules, upstream_rules):
+    """Validate every ported rule description against the upstream fixture."""
+    upstream = set(upstream_rules)
+    manifest = set(rules)
+    unported = upstream - manifest
+    port_only = manifest - upstream
+    errors = []
+    for name in sorted(rules):
+        value = rules[name]
+        desc = value.get("description") if isinstance(value, dict) else value
+        if not isinstance(desc, str) or not desc.strip():
+            errors.append(f"{name}: missing rule description")
+            continue
+        errors.extend(
+            _upstream_claim_errors(desc, manifest, upstream_rules, rule_name=name)
+        )
+        tokens = _claimed_rule_names(desc)
+        lowered = desc.lower()
+        mentions_unported = sorted(tokens & unported)
+        if mentions_unported and "unported" not in lowered and "not ported" not in lowered:
+            errors.append(
+                f"{name}: description mentions unported upstream rule(s) "
+                f"{mentions_unported} without disclosure"
+            )
+        for bad in sorted((tokens & port_only) - {name}):
+            if not re.search(r"(?i)\b(port[- ]only|port installer|models from)\b", desc):
+                errors.append(
+                    f"{name}: description mentions port-only rule {bad} "
+                    "without port-only wording"
+                )
+    for name, counterpart in sorted(PORT_ONLY_UPSTREAM_COUNTERPART.items()):
+        if name not in rules:
+            continue
+        value = rules[name]
+        desc = value.get("description") if isinstance(value, dict) else value
+        if not isinstance(desc, str):
+            continue
+        if counterpart not in desc:
+            errors.append(
+                f"{name}: description must name its upstream counterpart {counterpart}"
+            )
+        if name == "prokka_gbk":
+            if not re.search(r"(?i)\bport[- ]only\b", desc):
+                errors.append(
+                    "prokka_gbk: description must keep the port-only GBK-wrapper wording"
+                )
+            if not re.search(r"(?i)\b(?:unported|not\s+ported)\b", desc):
+                errors.append(
+                    "prokka_gbk: description must disclose that upstream "
+                    "copy_prokka_gbk is unported"
+                )
+            if re.search(r"(?i)\bupstream\s+`?prokka_gbk\b", desc):
+                errors.append(
+                    "prokka_gbk: must not claim upstream prokka_gbk as its source"
+                )
+    return errors
+
+
+def _report_entrypoint_errors(readme_text, excluded_entries):
+    errors = []
+    excluded_text = " ".join(excluded_entries)
+    combined = readme_text + "\n" + excluded_text
+    for pattern in STALE_REPORT_CLAIM_PATTERNS:
+        if re.search(pattern, combined):
+            errors.append(
+                f"stale/false report-entrypoint claim matching {pattern!r}"
+            )
+    include_re = r"(?i)\binclude[s]?:?\s+`?rules/report\.smk`?"
+    report_meta = [e for e in excluded_entries if "copy_readme" in e]
+    if len(report_meta) != 1:
+        errors.append(
+            f"metadata excluded must have exactly one Report entry, got {len(report_meta)}"
+        )
+    else:
+        entry = report_meta[0]
+        if "workflow/Report" not in entry:
+            errors.append("metadata Report entry must name separate workflow/Report entrypoint")
+        if not re.search(include_re, entry):
+            errors.append("metadata Report entry must state it includes rules/report.smk")
+        if not re.search(r"(?i)\bseparate\b", entry):
+            errors.append("metadata Report entry must state the entrypoint is separate")
+    not_ported = ""
+    if "## Not ported" in readme_text:
+        not_ported = readme_text.split("## Not ported", 1)[1].split("## Test", 1)[0]
+    report_bullets = [line for line in not_ported.splitlines() if "**Report" in line]
+    if len(report_bullets) != 1:
+        errors.append(
+            f"README Not ported must have exactly one Report bullet, got {len(report_bullets)}"
+        )
+    else:
+        bullet = report_bullets[0]
+        if "workflow/Report" not in bullet:
+            errors.append("README Report bullet must name separate workflow/Report entrypoint")
+        if not re.search(include_re, bullet):
+            errors.append("README Report bullet must state it includes rules/report.smk")
+        if not re.search(r"(?i)\bseparate\b", bullet):
+            errors.append("README Report bullet must state the entrypoint is separate")
+    fidelity = readme_text.split("## Not ported", 1)[0]
+    report_rows = [
+        line for line in fidelity.splitlines()
+        if line.lstrip().lower().startswith("| report rules")
+    ]
+    if len(report_rows) != 1:
+        errors.append(
+            f"README fidelity table must have one report rules row, got {len(report_rows)}"
+        )
+    else:
+        row = report_rows[0]
+        if "workflow/Report" not in row:
+            errors.append("README fidelity report row must name workflow/Report entrypoint")
+        if not re.search(include_re, row):
+            errors.append("README fidelity report row must state it includes rules/report.smk")
+    return errors
+
+
+def _sweep_errors(readme_text, manifest, upstream_rules):
+    """Check README sweep prose against exact counts and port-only claims."""
+    upstream = set(upstream_rules)
+    manifest = set(manifest)
+    unported = upstream - manifest
+    mapped = upstream & manifest
+    port_only = manifest - upstream
+    errors = []
+    marker = "## Upstream v1.1.2 rule-name sweep"
+    if marker not in readme_text:
+        return ["README missing upstream rule-name sweep section"]
+    after_sweep = readme_text.split(marker, 1)[1]
+    if "## Not ported" not in after_sweep:
+        errors.append("README sweep section has no '## Not ported' boundary")
+        sweep = after_sweep
+    else:
+        sweep = after_sweep.split("## Not ported", 1)[0]
+    sweep_norm = re.sub(r"\s+", " ", sweep)
+    expected = (
+        (f"{len(set(upstream_rules))} unique non-`all` rule declarations",
+         "README sweep total count"),
+        (f"{len(manifest)}-rule port manifest", "README sweep manifest count"),
+        (f"{len(mapped)} upstream rule names map directly", "README sweep mapped count"),
+        (f"{len(unported)} are unported", "README sweep unported count"),
+    )
+    for needle, label in expected:
+        if needle not in sweep_norm:
+            errors.append(f"{label} must state {needle!r}")
+    numword = NUMBER_WORDS.get(len(port_only), str(len(port_only)))
+    if not re.search(
+        r"(?i)\b(?:" + str(len(port_only)) + r"|" + numword + r")\s+port-only rules\b",
+        sweep_norm,
+    ):
+        errors.append(f"README sweep port-only count must state {numword} port-only rules")
+    mapped_nums = [
+        int(n) for n in re.findall(r"\b(\d+)\s+upstream rule names map directly\b", sweep_norm)
+    ]
+    if mapped_nums and mapped_nums != [len(mapped)]:
+        errors.append(f"README sweep mapped count claims {mapped_nums}, expected {len(mapped)}")
+    unported_nums = [int(n) for n in re.findall(r"\b(\d+)\s+are unported\b", sweep_norm)]
+    if unported_nums != [len(unported)]:
+        errors.append(
+            f"README sweep unported count claims {unported_nums}, expected [{len(unported)}]"
+        )
+    port_only_nums = []
+    for token in re.findall(
+        r"(?i)\b(\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+port-only rules?\b",
+        sweep_norm,
+    ):
+        port_only_nums.append(int(token) if token.isdigit() else WORD_NUMBERS[token.lower()])
+    if port_only_nums != [len(port_only)]:
+        errors.append(
+            f"README sweep port-only count claims {port_only_nums}, expected [{len(port_only)}]"
+        )
+    if "test/fixtures/upstream-v1.1.2-rules.txt" not in sweep_norm:
+        errors.append("README sweep must reference test/fixtures/upstream-v1.1.2-rules.txt")
+    allowed_sweep_names = set(port_only) | {
+        name for name in PORT_ONLY_UPSTREAM_COUNTERPART.values() if name not in unported
+    }
+    sweep_claims = _claimed_rule_names(sweep)
+    unexpected = sorted((sweep_claims & (manifest | upstream)) - allowed_sweep_names)
+    if unexpected:
+        errors.append(
+            f"README sweep paragraph claims rule names outside the port-only list: {unexpected}"
+        )
+    inserted_unported = sorted(sweep_claims & unported)
+    if inserted_unported:
+        errors.append(
+            f"README sweep paragraph lists unported rules (belong in Not ported): {inserted_unported}"
+        )
+    for name in sorted(port_only):
+        if _name_count(sweep, name) != 1:
+            errors.append(
+                f"README sweep must mention port-only rule {name} exactly once "
+                f"(got {_name_count(sweep, name)})"
+            )
+    if "prokka_gbk" in port_only and not re.search(
+        r"(?i)not\s+an\s+upstream\s+rule", sweep_norm
+    ):
+        errors.append("README sweep must state prokka_gbk is not an upstream rule")
+    errors.extend(_upstream_claim_errors(sweep, manifest, upstream_rules))
+    errors.extend(_port_only_upstream_claim_errors(sweep, port_only, "README sweep"))
+    for token in re.findall(r"`([^`]+)`", sweep):
+        if token == "all":
+            continue
+        if re.match(r"^[a-z][a-z0-9_]*$", token) and token not in allowed_sweep_names:
+            errors.append(
+                f"README sweep backticked rule-like token {token} is not a "
+                "port-only rule or upstream counterpart"
+            )
+    return errors
+
+
+def _prose_errors(readme_text, excluded_entries, manifest, upstream_rules):
+    """Check README sweep/NOT-ported prose, metadata excluded prose, and the
+    Report entrypoint disclosure against the exact manifest/upstream sweep."""
+    manifest = set(manifest)
+    upstream = set(upstream_rules)
+    unported = upstream - manifest
+    port_only = manifest - upstream
+    errors = _sweep_errors(readme_text, manifest, upstream_rules)
+    if "## Not ported" not in readme_text:
+        errors.append("README missing '## Not ported' section")
+        return errors
+    after = readme_text.split("## Not ported", 1)[1]
+    if "## Test" not in after:
+        errors.append("README Not ported section has no '## Test' boundary")
+        return errors
+    not_ported = after.split("## Test", 1)[0]
+    not_ported_norm = re.sub(r"\s+", " ", not_ported)
+    if f"all {len(unported)} upstream v1.1.2 rules/modules" not in not_ported_norm:
+        errors.append(
+            f"README Not ported intro must state all {len(unported)} "
+            "upstream v1.1.2 rules/modules"
+        )
+    not_ported_claims = _claimed_rule_names(not_ported)
+    bad_snake = sorted(
+        token for token in not_ported_claims
+        if "_" in token and token not in unported
+    )
+    if bad_snake:
+        errors.append(
+            f"README Not ported prose names non-unported snake-case tokens: {bad_snake}"
+        )
+    for token in re.findall(r"`([^`]+)`", not_ported):
+        if re.match(r"^[a-z][a-z0-9_]*$", token) and token not in unported:
+            errors.append(
+                f"README Not ported backticks non-unported rule-like token {token}"
+            )
+    errors.extend(_upstream_claim_errors(not_ported, manifest, upstream_rules))
+    errors.extend(_port_only_upstream_claim_errors(not_ported, port_only, "README Not ported"))
+    excluded_text = " ".join(excluded_entries)
+    meta_snake = sorted(
+        token for token in _claimed_rule_names(excluded_text) if "_" in token
+    )
+    bad_meta_snake = sorted(set(meta_snake) - set(unported) - NON_RULE_SNAKE_TOKENS)
+    if bad_meta_snake:
+        errors.append(
+            f"metadata excluded prose names non-unported snake-case tokens: {bad_meta_snake}"
+        )
+    errors.extend(
+        _upstream_claim_errors(excluded_text, manifest, upstream_rules, rule_name=None)
+    )
+    errors.extend(_port_only_upstream_claim_errors(excluded_text, port_only, "metadata excluded"))
+    errors.extend(_report_entrypoint_errors(readme_text, excluded_entries))
+    return errors
+
+
 class DocsMetadataCoverageTest(unittest.TestCase):
     def test_metadata_scope_matches_rule_manifest(self):
         names = sorted(all_rules())
@@ -680,6 +1040,9 @@ class DocsMetadataCoverageTest(unittest.TestCase):
             "summarize_converted_gbk",
         ):
             self.assertIn(name, unported)
+        for name, counterpart in PORT_ONLY_UPSTREAM_COUNTERPART.items():
+            self.assertIn(name, manifest)
+            self.assertIn(counterpart, upstream)
         readme = (REPO / "README.md").read_text()
         for name in PORT_ONLY_RULES:
             self.assertIn(name, readme)
@@ -746,6 +1109,203 @@ class DocsMetadataCoverageTest(unittest.TestCase):
             errs,
         )
 
+    def test_manifest_rule_descriptions_match_upstream_claims(self):
+        rules = all_rules()
+        descriptions = {
+            name: rule.get("description", "") for name, rule in rules.items()
+        }
+        self.assertEqual(len(descriptions), 126)
+        for name, desc in descriptions.items():
+            self.assertTrue(isinstance(desc, str) and desc.strip(), name)
+        self.assertEqual(
+            _description_errors(descriptions, upstream_rules_v112()), []
+        )
+
+    def test_description_guard_mutations_caught(self):
+        rules = all_rules()
+        descriptions = {
+            name: rule.get("description", "") for name, rule in rules.items()
+        }
+        upstream = upstream_rules_v112()
+        self.assertEqual(_description_errors(descriptions, upstream), [])
+        # Prior false wording for prokka_gbk must fail.
+        mutated = dict(descriptions)
+        mutated["prokka_gbk"] = (
+            "prokka annotation from a user-provided genbank "
+            "(upstream prokka_gbk, input_type=gbk)"
+        )
+        errs = _description_errors(mutated, upstream)
+        self.assertTrue(
+            any("prokka_gbk" in e and "port-only" in e for e in errs), errs
+        )
+        self.assertTrue(
+            any("prokka_gbk" in e and "copy_prokka_gbk" in e for e in errs), errs
+        )
+        # Dropping the counterpart disclosure must also fail.
+        mutated["prokka_gbk"] = (
+            "prokka annotation from a user-provided genbank "
+            "(port-only GBK-input branch)"
+        )
+        errs = _description_errors(mutated, upstream)
+        self.assertTrue(
+            any("prokka_gbk" in e and "copy_prokka_gbk" in e for e in errs), errs
+        )
+        # Misleading upstream rule name on a mapped rule must fail.
+        mutated = dict(descriptions)
+        mutated["prokka"] = "Annotate with prokka (upstream format_gbk)"
+        errs = _description_errors(mutated, upstream)
+        self.assertTrue(
+            any("prokka" in e and "format_gbk" in e for e in errs), errs
+        )
+        # Claiming an unported upstream rule as a ported rule's source must fail.
+        mutated = dict(descriptions)
+        mutated["copy_custom_genbank"] = (
+            "copy user-provided genbank files (upstream copy_converted_gbk)"
+        )
+        errs = _description_errors(mutated, upstream)
+        self.assertTrue(
+            any("copy_custom_genbank" in e and "copy_converted_gbk" in e for e in errs),
+            errs,
+        )
+        # Port-only rules may not claim another port-only rule upstream.
+        mutated = dict(descriptions)
+        mutated["antismash_v6"] = "antiSMASH v6 (upstream prokka_gbk)"
+        errs = _description_errors(mutated, upstream)
+        self.assertTrue(
+            any("antismash_v6" in e and "prokka_gbk" in e for e in errs), errs
+        )
+        # Missing description must fail.
+        mutated = dict(descriptions)
+        mutated["prokka"] = ""
+        errs = _description_errors(mutated, upstream)
+        self.assertTrue(any("prokka" in e and "missing" in e for e in errs), errs)
+
+    def test_readme_sweep_and_not_ported_prose_is_exact(self):
+        readme = (REPO / "README.md").read_text()
+        meta = json.loads((REPO / "metadata.json").read_text())
+        excluded = meta.get("excluded", [])
+        manifest = set(all_rules())
+        upstream = upstream_rules_v112()
+        self.assertEqual(_disclosure_errors(readme, excluded, manifest, upstream), [])
+        self.assertEqual(_prose_errors(readme, excluded, manifest, upstream), [])
+
+    def test_sweep_and_not_ported_prose_mutations_caught(self):
+        readme = (REPO / "README.md").read_text()
+        meta = json.loads((REPO / "metadata.json").read_text())
+        excluded = list(meta.get("excluded", []))
+        manifest = set(all_rules())
+        upstream = upstream_rules_v112()
+        self.assertEqual(_prose_errors(readme, excluded, manifest, upstream), [])
+        # Inserting a false prokka_gbk upstream claim into the sweep paragraph.
+        bad = readme.replace(
+            "## Not ported",
+            "`prokka_gbk` is the ported upstream `prokka_gbk` rule.\n\n## Not ported",
+            1,
+        )
+        errs = _prose_errors(bad, excluded, manifest, upstream)
+        self.assertTrue(
+            any("port-only rule prokka_gbk" in e for e in errs), errs
+        )
+        # Replacing the accurate port-only wording with the same false claim.
+        bad = readme.replace(
+            "`prokka_gbk` is a port-only GBK-input Prokka branch",
+            "`prokka_gbk` is the ported upstream `prokka_gbk` rule",
+        )
+        self.assertNotEqual(bad, readme)
+        errs = _prose_errors(bad, excluded, manifest, upstream)
+        self.assertTrue(
+            any("port-only rule prokka_gbk" in e for e in errs), errs
+        )
+        # Stale/wrong sweep counts must fail.
+        for pattern, replacement in (
+            (r"121 upstream rule names", "122 upstream rule names"),
+            (r"50 are unported", "49 are unported"),
+            (r"five\s+port-only\s+rules", "six port-only rules"),
+            (r"171 unique non-`all` rule declarations",
+             "170 unique non-`all` rule declarations"),
+        ):
+            mutated, count = re.subn(pattern, replacement, readme, count=1)
+            self.assertEqual(count, 1, pattern)
+            errs = _prose_errors(mutated, excluded, manifest, upstream)
+            self.assertTrue(errs, f"count mutation not caught: {pattern!r}")
+        # An unported rule inserted into the sweep paragraph must fail.
+        bad = readme.replace(
+            "## Not ported",
+            "`copy_prokka_gbk` is ported here.\n\n## Not ported",
+            1,
+        )
+        errs = _prose_errors(bad, excluded, manifest, upstream)
+        self.assertTrue(any("unported" in e and "copy_prokka_gbk" in e for e in errs), errs)
+        # Port-only rule claimed as upstream in the sweep paragraph.
+        bad = readme.replace(
+            "## Not ported",
+            "`antismash_v6` is an upstream rule.\n\n## Not ported",
+            1,
+        )
+        errs = _prose_errors(bad, excluded, manifest, upstream)
+        self.assertTrue(any("antismash_v6" in e for e in errs), errs)
+        # Inserting an unknown rule-like token into README Not ported must fail.
+        bad = readme.replace(
+            "## Test",
+            "- `mystery_rule`: not ported\n\n## Test",
+            1,
+        )
+        errs = _prose_errors(bad, excluded, manifest, upstream)
+        self.assertTrue(any("mystery_rule" in e for e in errs), errs)
+
+    def test_report_entrypoint_mutations_caught(self):
+        readme = (REPO / "README.md").read_text()
+        meta = json.loads((REPO / "metadata.json").read_text())
+        excluded = list(meta.get("excluded", []))
+        manifest = set(all_rules())
+        upstream = upstream_rules_v112()
+        stale_bullet = (
+            "- **Report (workflow/rules/report.smk)**: `copy_readme`, "
+            "`copy_template_notebook`, `copy_template_rnotebook`, "
+            "`mkdocs_py_report`, `mkdocs_rpy_report` (report assembly and "
+            "notebook-copy rules; upstream `report.smk` has no entrypoint include)"
+        )
+        bad = re.sub(
+            r"(?m)^- \*\*Report \(workflow/rules/report\.smk\)\*\*:.*$",
+            stale_bullet,
+            readme,
+        )
+        self.assertNotEqual(bad, readme)
+        errs = _prose_errors(bad, excluded, manifest, upstream)
+        self.assertTrue(
+            any("stale/false report-entrypoint" in e or "Report bullet" in e for e in errs),
+            errs,
+        )
+        bad = re.sub(
+            r"(?m)^\| report rules \(.*\) \| not ported \| jupyter/mkdocs \|.*\|$",
+            "| report rules (copy_readme, copy_template_notebook, "
+            "copy_template_rnotebook, mkdocs_*_report) | not ported | "
+            "jupyter/mkdocs | separate `bgcflow build report` command, "
+            "not in the main Snakefile |",
+            readme,
+        )
+        self.assertNotEqual(bad, readme)
+        errs = _prose_errors(bad, excluded, manifest, upstream)
+        self.assertTrue(any("fidelity report row" in e for e in errs), errs)
+        bad_excluded = [
+            e.replace("workflow/Report", "report command") if "copy_readme" in e else e
+            for e in excluded
+        ]
+        self.assertNotEqual(bad_excluded, excluded)
+        errs = _prose_errors(readme, bad_excluded, manifest, upstream)
+        self.assertTrue(any("metadata Report entry" in e for e in errs), errs)
+        stale_entry = (
+            "Report upstream rules with no ported counterpart: copy_readme, "
+            "copy_template_notebook, copy_template_rnotebook, mkdocs_py_report, "
+            "mkdocs_rpy_report — upstream report assembly/notebook copy; "
+            "no entrypoint include."
+        )
+        bad_excluded = [stale_entry if "copy_readme" in e else e for e in excluded]
+        errs = _prose_errors(readme, bad_excluded, manifest, upstream)
+        self.assertTrue(
+            any("stale/false report-entrypoint" in e for e in errs), errs
+        )
+
     def test_portable_branches_are_not_listed_as_not_ported(self):
         readme = (REPO / "README.md").read_text()
         not_ported = readme.split("## Not ported", 1)[1].split("## Test", 1)[0]
@@ -770,13 +1330,19 @@ class DocsMetadataCoverageTest(unittest.TestCase):
     def test_python39_compatible_toml_loading(self):
         source = Path(__file__).read_text()
         # The new test file and the shipped test/script helpers must stay
-        # Python 3.9-parseable (envs/bgc_analytics pins python=3.9.18;
-        # Ubuntu 22.04 ships 3.10).
-        ast.parse(source, feature_version=9)
+        # Python 3.8/3.9/3.10-parseable (envs/bgc_analytics pins
+        # python=3.9.18; Ubuntu 22.04 ships 3.10).
+        feature_version = min(9, sys.version_info.minor)
+        ast.parse(source, feature_version=feature_version)
         for py in sorted(Path(REPO / "test").glob("*.py")) + sorted(
             Path(REPO / "scripts").glob("*.py")
         ):
-            ast.parse(py.read_text(), feature_version=9)
+            ast.parse(py.read_text(), feature_version=feature_version)
+        ast.parse(source, feature_version=8)
+        for py in sorted(Path(REPO / "test").glob("*.py")) + sorted(
+            Path(REPO / "scripts").glob("*.py")
+        ):
+            ast.parse(py.read_text(), feature_version=8)
         # No unconditional top-level `import tomllib` (3.11+ only).
         tree = ast.parse(source)
         for node in tree.body:
@@ -792,6 +1358,11 @@ class DocsMetadataCoverageTest(unittest.TestCase):
                 fallback = _parse_rules_fallback(path)
                 self.assertEqual(sorted(canonical), sorted(fallback))
                 for name, rule in canonical.items():
+                    self.assertEqual(
+                        rule.get("description"),
+                        fallback[name].get("description"),
+                        f"{name}: description mismatch",
+                    )
                     self.assertEqual(
                         sorted(rule.get("output", [])),
                         sorted(fallback[name].get("output", [])),
@@ -816,6 +1387,7 @@ class DocsMetadataCoverageTest(unittest.TestCase):
             "spec.loader.exec_module(mod)\n"
             "rules = mod.all_rules()\n"
             "assert len(rules) == 126, len(rules)\n"
+            "assert all(r.get('description') for r in rules.values())\n"
             "assert len(rules['csv_to_parquet']['depends_on']) == 63\n"
             "assert 'set -euo pipefail' in rules['bgc_count']['shell']\n"
             "print('fallback-ok')\n"
