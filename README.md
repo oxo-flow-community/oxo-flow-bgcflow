@@ -145,7 +145,7 @@ attribution in [NOTICE.md](NOTICE.md).
 | get_mibig_table | `get_mibig_table` | python 3.9.18, pandas 2.0.3 | strict shell; optional `mibig_staged_json=<dir>` copies a pre-staged MIBiG JSON directory into `resources/mibig/json` instead of wget/extract; both branches validate JSON presence, stage extraction privately, replace outputs atomically, and remove partial outputs on failure (default empty = upstream download) |
 | copy_mibig_table | `copy_mibig_table` | bash/coreutils | identical command |
 | csv_to_parquet | `csv_to_parquet` | python 3.9.18, pandas 2.0.3, pyarrow 14.0.2 | strict shell; staged output dir; every parquet re-read and checked for non-zero size, row/column match and declared-output presence; no `touch` placeholder — conversion failure fails the rule; `depends_on` all 63 processed-output producers (58 gated-branch rules writing under `data/processed/{project}` — CSV tables and result dirs that may contain CSVs — plus 5 main-path producers), matching upstream's `csv=final_outputs` ordering so enabled-branch tables are never omitted from the warehouse (`validate`: 126 rules / 258 dependencies) |
-| prokka_gbk | `prokka_gbk` | prokka 1.14.6 | `when = config.input_type == 'gbk'`; default copy_custom_fasta/prokka/format_gbk now gate on `'fna'` (upstream resolves the same producer overlap with input-function branching) |
+| prokka_gbk | `prokka_gbk` | prokka 1.14.6 | port-only GBK-input Prokka branch (`when = config.input_type == 'gbk'`; upstream has no counterpart rule — its processed-GenBank copy is the unported `copy_prokka_gbk`); default copy_custom_fasta/prokka/format_gbk now gate on `'fna'` |
 | antismash (v6 branch) | `antismash_v6` | antiSMASH 6.x | `when = config.antismash_major == '6'`, envs/antismash6.yaml (upstream antismash_v6.yaml verbatim); consumes processed GenBank, runs `--genefinding-tool none`, declares GBK/JSON/ZIP, and depends on `antismash_db_setup_v6` |
 | write_dependency_versions | `write_dependency_versions` | python 3.9.18, pyyaml 6.0.1 | `when = config.write_dependency_versions`; upstream get_dependencies.py ported as scripts/write_dependency_versions.py (metadata/dependency_versions.json, upstream output path) |
 | seqfu_stats / seqfu_combine | `seqfu_stats` / `seqfu_combine` | seqfu 1.20.3 | `when = config.run_seqfu`; combine gathers via expand_inputs |
@@ -180,7 +180,7 @@ attribution in [NOTICE.md](NOTICE.md).
 | ncbi_genome_download / extract_ncbi_information (+ patric meta rules) | `ncbi_genome_download` | ncbi-genome-download | `when = config.project_source == 'ncbi'`; deviation: bulk genus download via `--genera` (upstream fetches per-accession with `-A`); extract_ncbi_information / download_patric_tables / extract_patric_meta meta rules not ported |
 | patric_genome_download + patric meta rules | not ported | patric | per-sample source=patric; download endpoint ftp.patricbrc.org is dead (PATRIC decommissioned 2023, merged into BV-BRC; verified 550/connection-refused 2026-08) |
 | copy_custom_genbank / genbank_to_fna + genbank_to_faa / extract_meta_genbank / genbank_to_gff / copy_converted_gbk / summarize_converted_gbk | `copy_custom_genbank` / `genbank_to_fna` | python | gbk-input path (`input_type = 'gbk'`); genbank_to_fna reads the raw gbk directly (upstream uses input-function branching to avoid the producer overlap); the faa/gff/meta/summary extras not ported |
-| report rules (copy_readme, copy_template_notebook, mkdocs_*_report) | not ported | jupyter/mkdocs | separate `bgcflow build report` command, not in the main Snakefile |
+| report rules (copy_readme, copy_template_notebook, copy_template_rnotebook, mkdocs_*_report) | not ported | jupyter/mkdocs | separate `bgcflow build report` command, not in the main Snakefile |
 
 Known deviations: the upstream `mlst`, `refseq_masher`, `diamond`, and
 `get_project_metadata` rules are unreachable in upstream's own default DAG
@@ -190,17 +190,35 @@ freshly gated branches (`run_diamond` / `run_mlst` / `run_refseq_masher` /
 get_project_metadata's script is an adapted port (no peppy). `diamond` also
 survives inside the eggnog DB build (`create_dbs.py -m diamond`).
 
+## Upstream v1.1.2 rule-name sweep
+
+The upstream v1.1.2 rule inventory has 171 unique non-`all` rule declarations
+across `workflow/Snakefile` and the 41 `workflow/rules/*.smk` files (including
+indented conditional rules). The complete sweep is tracked in
+`test/fixtures/upstream-v1.1.2-rules.txt` and checked against the 126-rule port
+manifest by `test/test_audit_2026_12_21.py`: 121 upstream rule names map
+directly to port rules, 50 are unported and listed below, and five port-only
+rules implement split branches/installers: `antismash_v6` and
+`antismash_db_setup_v6` are the v6 twins of upstream's conditional
+`antismash`/`antismash_db_setup` declarations, `install_amrfinder` and
+`install_bigslice` are port installers for the AMRFinder and BiG-SLiCE
+databases, and `prokka_gbk` is a port-only GBK-input Prokka branch (not an
+upstream rule; upstream has no counterpart for processed-GenBank copying).
+
 ## Not ported (per-rule, upstream v1.1.2)
 
 The ported gated branch modules and their rules are documented in the
-fidelity table above; this section lists only upstream rules/modules with no
-ported counterpart in this repository.
+fidelity table above; this section lists all 50 upstream v1.1.2 rules/modules
+with no ported counterpart in this repository.
 
-- **Group-level gaps (fidelity-table rows)**: `arts_extract`, `arts_allhits_combine`, `arts_bgctable_combine`, `arts_coretable_combine`, `arts_final`, `arts_knownhits_combine`, `checkm_out`, `gtdbtk_fna_fail`, `evaluate_gtdbtk_input`, `prokka_db_setup`, `install_bigscape`, `bigscape_no_mibig`, `bigscape_to_cytoscape`, `copy_bigscape`, `roary_reassign_pangene_categories`, `eggnog_roary`, `eggnog_roary_result_copy`, `deeptfactor_roary`, `diamond_roary`, `cblaster_bgc_db`, `antismash_sideload_gecco`, `gecco_aggregate`
-
-- **BGC selection (workflow/rules/bgc_selection.smk)**: `downstream_bgc_prep_selection` (upstream `workflow/BGC` peppy multi-project entrypoint rule; NOT ported — the port's single-project equivalent is the main-path downstream_bgc_prep rule, using the same helper scripts and `datasets.tsv` registry; see the BGC-comparison header in `rules/branches.oxoflow`)
-
-- **Database (workflow/Database)**: `antismash_db_duckdb`, `antismash_json_extract`, `build_cdss_table`, `build_database`, `build_dna_sequences_table`, `build_regions_table`, `build_warehouse`, `get_dbt_template`
+- **Prokka (workflow/rules/prokka.smk)**: `rnammer_setup`, `prokka_db_setup`, `copy_prokka_gbk` (RNAmmer resource test, Prokka reference-DB setup, and processed-GenBank copy to `data/processed`; the port's metadata config still echoes the upstream processed-GenBank final-output declaration, which this unported rule would have produced)
+- **GenBank conversion (workflow/rules/convert_genbank.smk)**: `genbank_to_faa`, `extract_meta_genbank`, `genbank_to_gff`, `copy_converted_gbk`, `summarize_converted_gbk` (only the custom-GBK copy and GBK-to-FNA conversion are ported)
+- **Group-level gaps (fidelity-table rows)**: `arts_extract`, `arts_allhits_combine`, `arts_bgctable_combine`, `arts_coretable_combine`, `arts_final`, `arts_knownhits_combine`, `checkm_out`, `gtdbtk_fna_fail`, `evaluate_gtdbtk_input`, `install_bigscape`, `bigscape_no_mibig`, `bigscape_to_cytoscape`, `copy_bigscape_zip`, `copy_bigscape`, `roary_reassign_pangene_categories`, `eggnog_roary`, `eggnog_roary_result_copy`, `deeptfactor_roary`, `diamond_roary`, `cblaster_bgc_db`, `antismash_sideload_gecco`, `gecco_aggregate` (ARTS extraction plus its 5 combine/final report rules; CheckM output, GTDB-Tk input evaluation, BiG-SCAPE no-MIBiG/cytoscape/copy variants, Roary cross-tool copies, cblaster MIBiG DB, and GECCO report rules)
+- **NCBI / PATRIC (workflow/rules/ncbi.smk + workflow/rules/patric.smk)**: `extract_ncbi_information`, `download_patric_tables`, `extract_patric_meta`, `patric_genome_download` (NCBI extraction and PATRIC download/meta rules; the PATRIC endpoint is dead, verified 550/connection-refused in 2026-08)
+- **Report (workflow/rules/report.smk)**: `copy_readme`, `copy_template_notebook`, `copy_template_rnotebook`, `mkdocs_py_report`, `mkdocs_rpy_report` (report assembly and notebook-copy rules; upstream `report.smk` has no entrypoint include)
+- **BGC selection (workflow/rules/bgc_selection.smk)**: `downstream_bgc_prep_selection` (upstream `workflow/BGC` peppy multi-project entrypoint rule; NOT ported — the port's main-path single-project BGC prep rule is the equivalent, using the same helper scripts and `datasets.tsv` registry; see the BGC-comparison header in `rules/branches.oxoflow`)
+- **Database (workflow/Database)**: `antismash_db_duckdb`, `antismash_json_extract`, `build_cdss_table`, `build_database`, `build_dna_sequences_table`, `build_regions_table`, `build_warehouse`, `get_dbt_template` (Database entrypoint extras; not reachable from the main Snakefile)
+- **Metabase (workflow/Metabase)**: `metabase_install`, `metabase_duckdb_plugin` (Metabase server/driver setup; separate workflow/Metabase entrypoint; upstream toolchain live-verified 2026-09-08)
 
 ## Test
 
@@ -223,8 +241,10 @@ compatible (`test/test_audit_2026_12_21.py` uses `tomllib`/`tomli` when
 available and a built-in `[[rules]]` fallback parser on Python 3.9/3.10).
 `test/test_audit_2026_12_21.py` needs only `pandas` for its 3 `csv_to_parquet`
 tests (parquet backend stubbed with JSON; real pandas CSV read), which skip when
-pandas is absent; its other 14 tests run with the standard library + engine +
-stubs (no `Bio`/`alive_progress`/`pyarrow` needed): it drives the rendered
+pandas is absent; its other 16 tests run with the standard library + engine +
+stubs (no `Bio`/`alive_progress`/`pyarrow` needed), including the complete
+upstream-v1.1.2 rule-name sweep/disclosure guard and its mutation self-checks:
+it drives the rendered
 `csv_to_parquet` rule shell on a `run_seqfu` branch table, the rendered
 `downstream_bgc_prep` rule shell with real `bgc_downstream_prep_selection.py`
 plus stub `Bio`/`alive_progress`/helper scripts, and stubbed

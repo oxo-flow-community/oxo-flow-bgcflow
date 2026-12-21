@@ -15,8 +15,11 @@
 - bgc_count / antismash_overview shells: strict mode, stale-output removal,
   atomic temp output, fail-closed empty output (stubbed python tool).
 - README/metadata coverage drift: metadata scope equals the rule manifest;
-  ported branches are not listed as not ported; required unported upstream
-  rules (including downstream_bgc_prep_selection) stay disclosed.
+  complete upstream v1.1.2 rule-name sweep (171 declarations in
+  test/fixtures/upstream-v1.1.2-rules.txt) classifies every upstream rule as
+  ported or explicit-unported, asserts all 50 unported rules are disclosed
+  exactly once in README Not ported and metadata excluded, intersects both
+  inventories with the manifest, and mutation-tests those guards.
 - Python 3.9/3.10 compatibility: tomllib/tomli when available plus a built-in
   [[rules]] fallback parser (no unconditional tomllib import; AST-checked).
 """
@@ -557,37 +560,99 @@ printf '{"ok":true}\\n' > "$out"
                 self.assertEqual(list(out.parent.glob(out.name + ".tmp.*")), [])
 
 
-README_UNPORTED_REQUIRED = (
-    # Group-level gaps (fidelity-table rows)
-    "arts_extract", "arts_allhits_combine", "arts_bgctable_combine",
-    "arts_coretable_combine", "arts_final", "arts_knownhits_combine",
-    "checkm_out", "gtdbtk_fna_fail", "evaluate_gtdbtk_input", "prokka_db_setup",
-    "install_bigscape", "bigscape_no_mibig", "bigscape_to_cytoscape",
-    "copy_bigscape", "roary_reassign_pangene_categories", "eggnog_roary",
-    "eggnog_roary_result_copy", "deeptfactor_roary", "diamond_roary",
-    "cblaster_bgc_db", "antismash_sideload_gecco", "gecco_aggregate",
-    # Database subworkflow extras
-    "antismash_db_duckdb", "antismash_json_extract", "build_cdss_table",
-    "build_database", "build_dna_sequences_table", "build_regions_table",
-    "build_warehouse", "get_dbt_template",
-    # BGC selection (upstream workflow/rules/bgc_selection.smk)
-    "downstream_bgc_prep_selection",
-)
+UPSTREAM_RULES_FIXTURE = REPO / "test" / "fixtures" / "upstream-v1.1.2-rules.txt"
+# Port-only rules have no same-named upstream declaration: the v6 antiSMASH
+# twins split upstream's conditional duplicate declarations, install_* are
+# port installers replacing upstream env post-deploy steps, and prokka_gbk is
+# a port-only GBK-input branch (upstream's processed-GenBank copy is the
+# unported copy_prokka_gbk).
+PORT_ONLY_RULES = {
+    "antismash_v6": "v6 twin of upstream antismash",
+    "antismash_db_setup_v6": "v6 twin of upstream antismash_db_setup",
+    "install_amrfinder": "port installer for upstream amrfinderplus",
+    "install_bigslice": "port installer for upstream bigslice",
+    "prokka_gbk": "port-only GBK-input Prokka branch",
+}
 
-METADATA_UNPORTED_REQUIRED = (
-    "metabase_install", "metabase_duckdb_plugin", "build_warehouse",
-    "patric_genome_download", "download_patric_tables", "extract_patric_meta",
-    "copy_readme", "copy_template_notebook", "mkdocs_py_report",
-    "mkdocs_rpy_report", "copy_template_rnotebook",
-    "antismash_db_duckdb", "antismash_json_extract", "build_dna_sequences_table",
-    "build_regions_table", "build_cdss_table", "get_dbt_template", "build_database",
-    "downstream_bgc_prep_selection",
-    "arts_extract", "checkm_out", "gtdbtk_fna_fail", "evaluate_gtdbtk_input",
-    "prokka_db_setup", "bigscape_no_mibig", "bigscape_to_cytoscape",
-    "copy_bigscape", "roary_reassign_pangene_categories", "eggnog_roary",
-    "eggnog_roary_result_copy", "deeptfactor_roary", "diamond_roary",
-    "cblaster_bgc_db", "antismash_sideload_gecco", "gecco_aggregate",
-)
+
+def upstream_rules_v112():
+    lines = [line.strip() for line in UPSTREAM_RULES_FIXTURE.read_text().splitlines()]
+    return [line for line in lines if line and not line.startswith("#")]
+
+
+def _strip_paths(text):
+    """Blank path-like tokens so referenced workflow files (e.g.
+    workflow/rules/prokka.smk) are not misread as unported rule claims."""
+    text = re.sub(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+", " ", text)
+    return re.sub(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_]+", " ", text)
+
+
+def _claimed_rule_names(text):
+    cleaned = _strip_paths(text)
+    return set(
+        re.findall(r"(?<![A-Za-z0-9_])[a-z][a-z0-9_]*(?![A-Za-z0-9_])", cleaned)
+    )
+
+
+def _name_count(text, name):
+    cleaned = _strip_paths(text)
+    return len(
+        re.findall(
+            r"(?<![A-Za-z0-9_])" + re.escape(name) + r"(?![A-Za-z0-9_])",
+            cleaned,
+        )
+    )
+
+
+def _disclosure_errors(readme_text, excluded_entries, manifest, upstream_rules):
+    errors = []
+    if "## Not ported" not in readme_text:
+        return ["README missing '## Not ported' section"]
+    after = readme_text.split("## Not ported", 1)[1]
+    if "## Test" not in after:
+        return ["README Not ported section has no following '## Test' boundary"]
+    not_ported = after.split("## Test", 1)[0]
+    if not excluded_entries:
+        errors.append("metadata excluded list is empty")
+    excluded_text = " ".join(excluded_entries)
+    unported = set(upstream_rules) - set(manifest)
+    if len(upstream_rules) != 171 or len(set(upstream_rules)) != 171:
+        errors.append(f"upstream fixture must list 171 unique rules, got {len(upstream_rules)}")
+    if len(unported) != 50:
+        errors.append(f"upstream sweep expected 50 unported rules, got {len(unported)}")
+    port_only = set(manifest) - set(upstream_rules)
+    if port_only != set(PORT_ONLY_RULES):
+        errors.append(
+            "port-only rule classification drift: "
+            f"unclassified={sorted(port_only - set(PORT_ONLY_RULES))}, "
+            f"stale={sorted(set(PORT_ONLY_RULES) - port_only)}"
+        )
+    for name in PORT_ONLY_RULES:
+        if name not in readme_text:
+            errors.append(f"README missing port-only rule classification entry {name}")
+    readme_claims = _claimed_rule_names(not_ported)
+    meta_claims = _claimed_rule_names(excluded_text)
+    missing_readme = sorted(unported - readme_claims)
+    missing_meta = sorted(unported - meta_claims)
+    if missing_readme:
+        errors.append(f"README Not ported missing upstream rules: {missing_readme}")
+    if missing_meta:
+        errors.append(f"metadata excluded missing upstream rules: {missing_meta}")
+    ported_in_readme = sorted(set(manifest) & readme_claims)
+    ported_in_meta = sorted(set(manifest) & meta_claims)
+    if ported_in_readme:
+        errors.append(f"README Not ported claims ported manifest rules: {ported_in_readme}")
+    if ported_in_meta:
+        errors.append(f"metadata excluded claims ported manifest rules: {ported_in_meta}")
+    for label, text in (("README Not ported", not_ported), ("metadata excluded", excluded_text)):
+        wrong_counts = sorted(
+            (name, _name_count(text, name))
+            for name in unported
+            if _name_count(text, name) != 1
+        )
+        if wrong_counts:
+            errors.append(f"{label} unported rule counts != 1: {wrong_counts}")
+    return errors
 
 
 class DocsMetadataCoverageTest(unittest.TestCase):
@@ -597,33 +662,89 @@ class DocsMetadataCoverageTest(unittest.TestCase):
         self.assertEqual(meta["rule_count"], len(names))
         self.assertEqual(sorted(meta["scope"]), names)
 
+    def test_upstream_rule_sweep_classification(self):
+        manifest = set(all_rules())
+        upstream = upstream_rules_v112()
+        self.assertEqual(len(upstream), 171)
+        self.assertEqual(len(set(upstream)), 171)
+        unported = set(upstream) - manifest
+        self.assertEqual(len(unported), 50)
+        # Every upstream name is either a same-named port rule or unported;
+        # every port rule not declared upstream is an explained port-only rule.
+        self.assertEqual(sorted(manifest & set(upstream)), sorted(manifest - set(PORT_ONLY_RULES)))
+        self.assertEqual(set(manifest) - set(upstream), set(PORT_ONLY_RULES))
+        for name in (
+            "downstream_bgc_prep_selection", "copy_prokka_gbk", "rnammer_setup",
+            "copy_bigscape_zip", "extract_ncbi_information", "copy_converted_gbk",
+            "genbank_to_faa", "genbank_to_gff", "extract_meta_genbank",
+            "summarize_converted_gbk",
+        ):
+            self.assertIn(name, unported)
+        readme = (REPO / "README.md").read_text()
+        for name in PORT_ONLY_RULES:
+            self.assertIn(name, readme)
+
     def test_unported_upstream_rules_stay_disclosed(self):
         readme = (REPO / "README.md").read_text()
-        not_ported = readme.split("## Not ported", 1)[1].split("## Test", 1)[0]
-        section_names = set(re.findall(r"`([a-z][a-z0-9_]+)`", not_ported))
         meta = json.loads((REPO / "metadata.json").read_text())
-        excluded_entries = meta.get("excluded", [])
-        excluded_text = " ".join(excluded_entries)
+        errors = _disclosure_errors(
+            readme, meta.get("excluded", []), set(all_rules()), upstream_rules_v112()
+        )
+        self.assertEqual(errors, [])
+
+    def test_unported_guard_mutations_caught(self):
+        readme = (REPO / "README.md").read_text()
+        meta = json.loads((REPO / "metadata.json").read_text())
+        excluded = list(meta.get("excluded", []))
         manifest = set(all_rules())
-        # Every required unported upstream rule must stay disclosed in both
-        # the README Not ported inventory and metadata excluded entries.
-        for name in README_UNPORTED_REQUIRED:
-            self.assertIn(name, section_names, f"README Not ported missing {name}")
-        for name in METADATA_UNPORTED_REQUIRED:
-            self.assertIn(name, excluded_text, f"metadata excluded missing {name}")
-        # No genuinely unported rule may be silently listed as a ported rule,
-        # and no ported rule may be claimed unported in the inventory.
-        self.assertEqual(sorted(section_names & manifest), [])
-        self.assertEqual(sorted(set(METADATA_UNPORTED_REQUIRED) & manifest), [])
-        # The specific regression: upstream workflow/rules/bgc_selection.smk
-        # downstream_bgc_prep_selection is NOT ported (the single-project
-        # equivalent is downstream_bgc_prep), and build_warehouse is disclosed
-        # once in metadata (not duplicated across excluded entries).
-        self.assertIn("downstream_bgc_prep_selection", section_names)
-        self.assertIn("downstream_bgc_prep_selection", excluded_text)
-        self.assertNotIn("downstream_bgc_prep_selection", manifest)
-        self.assertEqual(excluded_text.count("build_warehouse"), 1)
-        self.assertEqual(not_ported.count("build_warehouse"), 1)
+        upstream = upstream_rules_v112()
+        self.assertEqual(_disclosure_errors(readme, excluded, manifest, upstream), [])
+
+        # 1. Ported rule name appended to metadata excluded must fail.
+        errs = _disclosure_errors(
+            readme, excluded + ["bogus: prokka is not ported"], manifest, upstream
+        )
+        self.assertTrue(
+            any("metadata excluded claims ported manifest rules" in e and "prokka" in e for e in errs),
+            errs,
+        )
+        # 2. Removing explicitly unported README names must fail.
+        for name in ("copy_bigscape_zip", "extract_ncbi_information"):
+            mutated = readme.replace(f"`{name}`, ", "")
+            section = mutated.split("## Not ported", 1)[1].split("## Test", 1)[0]
+            self.assertNotIn(name, section)
+            errs = _disclosure_errors(mutated, excluded, manifest, upstream)
+            self.assertTrue(
+                any("README Not ported missing" in e and name in e for e in errs),
+                errs,
+            )
+        # 3. Removing unported Prokka rules from metadata must fail.
+        for name in ("copy_prokka_gbk", "rnammer_setup"):
+            mutated_ex = [e.replace(name, "redacted_rule") for e in excluded]
+            errs = _disclosure_errors(readme, mutated_ex, manifest, upstream)
+            self.assertTrue(
+                any("metadata excluded missing" in e and name in e for e in errs),
+                errs,
+            )
+        # 4. Duplicate build_warehouse in metadata must fail the single-count guard.
+        errs = _disclosure_errors(
+            readme, excluded + ["extra: build_warehouse"], manifest, upstream
+        )
+        self.assertTrue(
+            any("metadata excluded" in e and "build_warehouse" in e for e in errs),
+            errs,
+        )
+        # 5. Backticked ported rule in README Not ported must fail.
+        mutated = readme.replace(
+            "## Not ported (per-rule, upstream v1.1.2)\n",
+            "## Not ported (per-rule, upstream v1.1.2)\n\n- `prokka`\n",
+            1,
+        )
+        errs = _disclosure_errors(mutated, excluded, manifest, upstream)
+        self.assertTrue(
+            any("README Not ported claims ported manifest rules" in e and "prokka" in e for e in errs),
+            errs,
+        )
 
     def test_portable_branches_are_not_listed_as_not_ported(self):
         readme = (REPO / "README.md").read_text()
