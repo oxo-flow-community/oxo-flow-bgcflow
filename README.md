@@ -145,7 +145,7 @@ attribution in [NOTICE.md](NOTICE.md).
 | get_mibig_table | `get_mibig_table` | python 3.9.18, pandas 2.0.3 | strict shell; optional `mibig_staged_json=<dir>` copies a pre-staged MIBiG JSON directory into `resources/mibig/json` instead of wget/extract; both branches validate JSON presence, stage extraction privately, replace outputs atomically, and remove partial outputs on failure (default empty = upstream download) |
 | copy_mibig_table | `copy_mibig_table` | bash/coreutils | identical command |
 | csv_to_parquet | `csv_to_parquet` | python 3.9.18, pandas 2.0.3, pyarrow 14.0.2 | strict shell; staged output dir; every parquet re-read and checked for non-zero size, row/column match and declared-output presence; no `touch` placeholder — conversion failure fails the rule; `depends_on` all 63 processed-output producers (58 gated-branch rules writing under `data/processed/{project}` — CSV tables and result dirs that may contain CSVs — plus 5 main-path producers), matching upstream's `csv=final_outputs` ordering so enabled-branch tables are never omitted from the warehouse (`validate`: 126 rules / 258 dependencies) |
-| prokka_gbk | `prokka_gbk` | prokka 1.14.6 | port-only GBK-input Prokka branch (`when = config.input_type == 'gbk'`; upstream has no counterpart rule — its processed-GenBank copy is the unported `copy_prokka_gbk`); default copy_custom_fasta/prokka/format_gbk now gate on `'fna'` |
+| prokka_gbk | `prokka_gbk` | prokka 1.14.6 | port-only GBK-input Prokka branch (`when = config.input_type == 'gbk'`; no upstream `prokka_gbk` rule — upstream's annotated-GenBank copy into the processed folder is the `format_gbk` + `copy_prokka_gbk` chain, with `copy_prokka_gbk` unported/excluded); default copy_custom_fasta/prokka/format_gbk now gate on `'fna'` |
 | antismash (v6 branch) | `antismash_v6` | antiSMASH 6.x | `when = config.antismash_major == '6'`, envs/antismash6.yaml (upstream antismash_v6.yaml verbatim); consumes processed GenBank, runs `--genefinding-tool none`, declares GBK/JSON/ZIP, and depends on `antismash_db_setup_v6` |
 | write_dependency_versions | `write_dependency_versions` | python 3.9.18, pyyaml 6.0.1 | `when = config.write_dependency_versions`; upstream get_dependencies.py ported as scripts/write_dependency_versions.py (metadata/dependency_versions.json, upstream output path) |
 | seqfu_stats / seqfu_combine | `seqfu_stats` / `seqfu_combine` | seqfu 1.20.3 | `when = config.run_seqfu`; combine gathers via expand_inputs |
@@ -203,7 +203,9 @@ rules implement split branches/installers: `antismash_v6` and
 `antismash`/`antismash_db_setup` declarations, `install_amrfinder` and
 `install_bigslice` are port installers for the AMRFinder and BiG-SLiCE
 databases, and `prokka_gbk` is a port-only GBK-input Prokka branch (not an
-upstream rule; upstream has no counterpart for processed-GenBank copying).
+upstream rule; upstream's annotated-GenBank copy into the processed folder is
+the `format_gbk` + `copy_prokka_gbk` chain — the former ported, the latter
+unported/excluded here).
 
 ## Not ported (per-rule, upstream v1.1.2)
 
@@ -244,8 +246,9 @@ tests (parquet backend stubbed with JSON; real pandas CSV read), which skip when
 pandas is absent; its other 21 tests run with the standard library + engine +
 stubs (no `Bio`/`alive_progress`/`pyarrow` needed), including the complete
 upstream-v1.1.2 rule-name sweep/disclosure guard, the per-rule manifest
-description accuracy guard, the README sweep/NOT-ported prose and
-report-entrypoint accuracy guard, and their mutation self-checks:
+description accuracy guard, the README sweep/NOT-ported prose,
+report-entrypoint, and upstream-absence/counterpart accuracy guards, and
+their mutation self-checks:
 it drives the rendered
 `csv_to_parquet` rule shell on a `run_seqfu` branch table, the rendered
 `downstream_bgc_prep` rule shell with real `bgc_downstream_prep_selection.py`

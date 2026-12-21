@@ -593,6 +593,11 @@ PORT_ONLY_UPSTREAM_COUNTERPART = {
 }
 # Snake-case tokens that are prose/tooling terms, not rule names.
 NON_RULE_SNAKE_TOKENS = {"database_file"}
+# The sweep paragraph may cite the upstream processed-GenBank copy chain when
+# explaining why prokka_gbk is port-only: format_gbk is mapped/ported and
+# copy_prokka_gbk is the unported counterpart (must stay disclosed as unported).
+SWEEP_RELATED_UPSTREAM_RULES = {"format_gbk"}
+SWEEP_ALLOWED_UNPORTED = {"copy_prokka_gbk"}
 NUMBER_WORDS = {
     0: "zero", 1: "one", 2: "two", 3: "three", 4: "four", 5: "five",
     6: "six", 7: "seven", 8: "eight", 9: "nine", 10: "ten",
@@ -637,6 +642,18 @@ def _name_count(text, name):
             cleaned,
         )
     )
+
+
+def _disclosure_near(text, name, keywords=("unported", "not ported", "excluded")):
+    """True if any occurrence of `name` has an unported/excluded disclosure
+    within a local window of the normalized prose."""
+    for match in re.finditer(
+        r"(?<![A-Za-z0-9_])" + re.escape(name) + r"(?![A-Za-z0-9_])", text
+    ):
+        window = text[max(0, match.start() - 120):match.end() + 120].lower()
+        if any(keyword in window for keyword in keywords):
+            return True
+    return False
 
 
 def _disclosure_errors(readme_text, excluded_entries, manifest, upstream_rules):
@@ -736,6 +753,64 @@ def _upstream_claim_errors(text, manifest, upstream_rules, rule_name=None):
     return errors
 
 
+ABSENCE_GENERIC_PATTERNS = (
+    r"(?i)\bupstream\s+(?:has|have|defines?|contains?|provides?|implements?)\s+no\b"
+    r"[^.!?\n]{0,60}\b(?:counterpart|equivalent)\b",
+    r"(?i)\bno\s+upstream\s+(?:counterpart|equivalent)\b",
+    r"(?i)\bupstream\s+(?:has|have|defines?|contains?|provides?|implements?)\s+no\b"
+    r"[^.!?\n]{0,60}\b(?:processed[- ]?genbank|annotated\s+genbank)\b",
+    r"(?i)\bupstream\s+lacks?\b[^.!?\n]{0,60}\b"
+    r"(?:counterpart|equivalent|processed[- ]?genbank|annotated\s+genbank)\b",
+    r"(?i)\b(?:missing|absent)\s+(?:from|in)\s+upstream\b[^.!?\n]{0,40}\b"
+    r"(?:rule|branch|step|counterpart|processed[- ]?genbank|annotated\s+genbank)\b",
+)
+ABSENCE_RULE_PATTERNS = (
+    r"(?i)\bupstream\s+(?:has|have|defines?|contains?|provides?|implements?)\s+no\s+"
+    r"(?:upstream\s+)?(?:rules?\s+|branches?\s+|steps?\s+|workflows?\s+|counterparts?\s+)?"
+    r"(?:for\s+|named\s+|called\s+|to\s+)?`?([A-Za-z_][A-Za-z0-9_]*)`?\b",
+    r"(?i)\bupstream\s+(?:does|do|did)\s+not\s+"
+    r"(?:have|define|contain|provide|implement|include)\s+"
+    r"(?:a\s+|the\s+|an\s+)?(?:rule\s+|branch\s+|step\s+|workflow\s+)?"
+    r"(?:for\s+|named\s+|called\s+|to\s+)?`?([A-Za-z_][A-Za-z0-9_]*)`?\b",
+    r"(?i)`?([A-Za-z_][A-Za-z0-9_]*)`?\s+(?:is|are|was|were)\s+(?:not|never)\s+"
+    r"(?:present|defined|exists?|found|available|included?|in)\s+(?:in\s+)?upstream\b",
+    r"(?i)`?([A-Za-z_][A-Za-z0-9_]*)`?\s+(?:is|was)\s+(?:not|never)\s+an?\s+upstream\s+rule\b",
+    r"(?i)`?([A-Za-z_][A-Za-z0-9_]*)`?\s+(?:is|are)\s+(?:missing|absent)\s+(?:from|in)\s+upstream\b",
+    r"(?i)\b(?:missing|absent)\s+(?:from|in)\s+upstream\b[^.!?\n]{0,40}`?([A-Za-z_][A-Za-z0-9_]*)`?\b",
+)
+
+
+def _absence_claim_errors(text, manifest, upstream_rules, label="prose"):
+    """Catch false claims that upstream lacks a known rule/counterpart.
+
+    Focused on explicit absence wording (`upstream has no counterpart`,
+    `upstream has no <rule>`, `<rule> is not an upstream rule`, etc.) so
+    legitimate statements such as "upstream has no rules.yaml gate" and
+    "upstream rules with no ported counterpart: ..." remain valid. Rule-name
+    patterns capture a candidate and only flag names present in the upstream
+    v1.1.2 fixture, so unknown words/prose never trip the guard.
+    """
+    upstream = set(upstream_rules)
+    errors = []
+    for pattern in ABSENCE_GENERIC_PATTERNS:
+        match = re.search(pattern, text)
+        if match:
+            errors.append(
+                f"{label}: false upstream absence/counterpart claim {match.group(0)!r}"
+            )
+    seen_rules = set()
+    for pattern in ABSENCE_RULE_PATTERNS:
+        for match in re.finditer(pattern, text):
+            name = match.group(1)
+            if name in upstream and name not in seen_rules:
+                seen_rules.add(name)
+                errors.append(
+                    f"{label}: falsely claims known upstream rule {name} is absent upstream "
+                    f"({match.group(0)!r})"
+                )
+    return errors
+
+
 def _port_only_upstream_claim_errors(text, port_only, label):
     errors = []
     for name in sorted(port_only):
@@ -768,6 +843,7 @@ def _description_errors(rules, upstream_rules):
         errors.extend(
             _upstream_claim_errors(desc, manifest, upstream_rules, rule_name=name)
         )
+        errors.extend(_absence_claim_errors(desc, manifest, upstream_rules, label=name))
         tokens = _claimed_rule_names(desc)
         lowered = desc.lower()
         mentions_unported = sorted(tokens & unported)
@@ -923,20 +999,40 @@ def _sweep_errors(readme_text, manifest, upstream_rules):
         )
     if "test/fixtures/upstream-v1.1.2-rules.txt" not in sweep_norm:
         errors.append("README sweep must reference test/fixtures/upstream-v1.1.2-rules.txt")
-    allowed_sweep_names = set(port_only) | {
-        name for name in PORT_ONLY_UPSTREAM_COUNTERPART.values() if name not in unported
-    }
+    allowed_sweep_names = (
+        set(port_only)
+        | {name for name in PORT_ONLY_UPSTREAM_COUNTERPART.values() if name not in unported}
+        | SWEEP_RELATED_UPSTREAM_RULES
+        | SWEEP_ALLOWED_UNPORTED
+    )
     sweep_claims = _claimed_rule_names(sweep)
     unexpected = sorted((sweep_claims & (manifest | upstream)) - allowed_sweep_names)
     if unexpected:
         errors.append(
             f"README sweep paragraph claims rule names outside the port-only list: {unexpected}"
         )
-    inserted_unported = sorted(sweep_claims & unported)
+    inserted_unported = sorted((sweep_claims & unported) - SWEEP_ALLOWED_UNPORTED)
     if inserted_unported:
         errors.append(
             f"README sweep paragraph lists unported rules (belong in Not ported): {inserted_unported}"
         )
+    for name in sorted(SWEEP_ALLOWED_UNPORTED & (sweep_claims & unported)):
+        if _name_count(sweep, name) != 1:
+            errors.append(
+                f"README sweep must mention unported counterpart {name} exactly once "
+                f"(got {_name_count(sweep, name)})"
+            )
+        if not _disclosure_near(sweep_norm, name):
+            errors.append(
+                f"README sweep must disclose unported counterpart {name} "
+                "as unported/excluded"
+            )
+    for name in sorted(SWEEP_RELATED_UPSTREAM_RULES | SWEEP_ALLOWED_UNPORTED):
+        if _name_count(sweep, name) != 1:
+            errors.append(
+                f"README sweep must mention upstream processed-GenBank copy rule "
+                f"{name} exactly once (got {_name_count(sweep, name)})"
+            )
     for name in sorted(port_only):
         if _name_count(sweep, name) != 1:
             errors.append(
@@ -968,6 +1064,7 @@ def _prose_errors(readme_text, excluded_entries, manifest, upstream_rules):
     unported = upstream - manifest
     port_only = manifest - upstream
     errors = _sweep_errors(readme_text, manifest, upstream_rules)
+    errors.extend(_absence_claim_errors(readme_text, manifest, upstream_rules, "README prose"))
     if "## Not ported" not in readme_text:
         errors.append("README missing '## Not ported' section")
         return errors
@@ -1011,6 +1108,9 @@ def _prose_errors(readme_text, excluded_entries, manifest, upstream_rules):
         _upstream_claim_errors(excluded_text, manifest, upstream_rules, rule_name=None)
     )
     errors.extend(_port_only_upstream_claim_errors(excluded_text, port_only, "metadata excluded"))
+    errors.extend(
+        _absence_claim_errors(excluded_text, manifest, upstream_rules, "metadata excluded prose")
+    )
     errors.extend(_report_entrypoint_errors(readme_text, excluded_entries))
     return errors
 
@@ -1179,6 +1279,20 @@ class DocsMetadataCoverageTest(unittest.TestCase):
         mutated["prokka"] = ""
         errs = _description_errors(mutated, upstream)
         self.assertTrue(any("prokka" in e and "missing" in e for e in errs), errs)
+        # A description denying a known upstream unported rule must fail.
+        mutated = dict(descriptions)
+        mutated["format_gbk"] = (
+            "Add BGCflow metadata comments to the prokka genbank file "
+            "(upstream format_gbk; upstream has no copy_prokka_gbk rule)"
+        )
+        errs = _description_errors(mutated, upstream)
+        self.assertTrue(
+            any(
+                "format_gbk" in e and "copy_prokka_gbk" in e and "absent upstream" in e
+                for e in errs
+            ),
+            errs,
+        )
 
     def test_readme_sweep_and_not_ported_prose_is_exact(self):
         readme = (REPO / "README.md").read_text()
@@ -1231,11 +1345,11 @@ class DocsMetadataCoverageTest(unittest.TestCase):
         # An unported rule inserted into the sweep paragraph must fail.
         bad = readme.replace(
             "## Not ported",
-            "`copy_prokka_gbk` is ported here.\n\n## Not ported",
+            "`extract_meta_genbank` is ported here.\n\n## Not ported",
             1,
         )
         errs = _prose_errors(bad, excluded, manifest, upstream)
-        self.assertTrue(any("unported" in e and "copy_prokka_gbk" in e for e in errs), errs)
+        self.assertTrue(any("extract_meta_genbank" in e for e in errs), errs)
         # Port-only rule claimed as upstream in the sweep paragraph.
         bad = readme.replace(
             "## Not ported",
@@ -1252,6 +1366,91 @@ class DocsMetadataCoverageTest(unittest.TestCase):
         )
         errs = _prose_errors(bad, excluded, manifest, upstream)
         self.assertTrue(any("mystery_rule" in e for e in errs), errs)
+        # Reverting the prokka_gbk processed-GenBank wording to the false
+        # "upstream has no counterpart" claim must fail the absence guard and
+        # the sweep processed-GenBank copy-chain checks.
+        bad, count = re.subn(
+            r"upstream rule; upstream's annotated-GenBank copy into the processed folder is\s+"
+            r"the `format_gbk` \+ `copy_prokka_gbk` chain[^)]*\)\.",
+            "upstream rule; upstream has no counterpart for processed-GenBank copying).",
+            readme,
+            count=1,
+        )
+        self.assertEqual(count, 1)
+        errs = _prose_errors(bad, excluded, manifest, upstream)
+        self.assertTrue(
+            any("absence/counterpart" in e and "processed-GenBank" in e for e in errs),
+            errs,
+        )
+        self.assertTrue(
+            any(
+                "processed-GenBank copy rule" in e
+                and ("format_gbk" in e or "copy_prokka_gbk" in e)
+                for e in errs
+            ),
+            errs,
+        )
+        # Removing copy_prokka_gbk's unported disclosure must fail.
+        bad = readme.replace("unported/excluded here", "ported here")
+        self.assertNotEqual(bad, readme)
+        errs = _prose_errors(bad, excluded, manifest, upstream)
+        self.assertTrue(
+            any("disclose unported counterpart copy_prokka_gbk" in e for e in errs),
+            errs,
+        )
+        # False absence claims for known upstream rules format_gbk and
+        # copy_prokka_gbk must fail.
+        for false_claim, rule in (
+            ("upstream has no `format_gbk` rule.", "format_gbk"),
+            ("upstream does not define `copy_prokka_gbk`.", "copy_prokka_gbk"),
+            ("`copy_prokka_gbk` is not an upstream rule.", "copy_prokka_gbk"),
+            ("upstream lacks processed-GenBank copy rules.", "absence/counterpart"),
+        ):
+            bad = readme.replace(
+                "## Not ported",
+                false_claim + "\n\n## Not ported",
+                1,
+            )
+            self.assertNotEqual(bad, readme)
+            errs = _prose_errors(bad, excluded, manifest, upstream)
+            self.assertTrue(
+                any(rule in e and ("absence" in e or "absent" in e) for e in errs),
+                (false_claim, errs),
+            )
+        # The class guard covers arbitrary known upstream unported rules.
+        for rule in ("copy_prokka_gbk", "rnammer_setup", "bigscape_no_mibig"):
+            bad = readme.replace(
+                "## Not ported",
+                f"upstream has no `{rule}` rule.\n\n## Not ported",
+                1,
+            )
+            errs = _prose_errors(bad, excluded, manifest, upstream)
+            self.assertTrue(
+                any(rule in e and "absent upstream" in e for e in errs),
+                (rule, errs),
+            )
+        # Legitimate absence wording must not be flagged.
+        legit = readme + (
+            "\nupstream has no rules.yaml gate for `create_diamond_db`; "
+            "upstream rules with no ported counterpart: `copy_prokka_gbk`.\n"
+        )
+        self.assertEqual(_absence_claim_errors(legit, manifest, upstream), [])
+        # Metadata false absence claim for copy_prokka_gbk must fail.
+        bad_excluded = [
+            e + " upstream has no copy_prokka_gbk rule." if "copy_prokka_gbk" in e else e
+            for e in excluded
+        ]
+        self.assertNotEqual(bad_excluded, excluded)
+        errs = _prose_errors(readme, bad_excluded, manifest, upstream)
+        self.assertTrue(
+            any(
+                "metadata excluded prose" in e
+                and "copy_prokka_gbk" in e
+                and "absent upstream" in e
+                for e in errs
+            ),
+            errs,
+        )
 
     def test_report_entrypoint_mutations_caught(self):
         readme = (REPO / "README.md").read_text()
