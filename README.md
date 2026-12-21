@@ -135,16 +135,16 @@ attribution in [NOTICE.md](NOTICE.md).
 | antismash_db_setup | `antismash_db_setup` / `antismash_db_setup_v6` | antiSMASH 7.1.0 / 6.x | v7 rule keeps upstream `--prepare-data`; v6 rule (`antismash_db_setup_v6`) uses `--check-prereqs --databases` and v6 database paths; both strict shells. Optional `skip_antismash_db_setup=true` skips the download rule and uses a pre-staged prepared DB at `antismash_db_path` (default false = upstream) |
 | antismash | `antismash` | antiSMASH 7.1.0 | v7 branch, fail-closed status capture (`set -euo pipefail`), fresh staging output dir, validates GBK/JSON/ZIP before atomic install; `--reuse-result` only from a validated prior JSON copied under its original `{sample}.json` basename (antiSMASH names its outputs from that basename) and only the two documented reuse errors trigger a fresh retry; zero-region runs still emit all three declared files (`areas: []` in JSON); stale outputs never survive failure |
 | copy_antismash | `copy_antismash` | bash/coreutils | strict shell; atomically replaces output dir and validates every symlink targets an existing source (stale links removed) |
-| bgc_count | `bgc_count` | python 3.9.18, biopython 1.81 | identical command |
-| antismash_overview | `antismash_overview` | python 3.9.18 | identical command |
-| downstream_bgc_prep | `downstream_bgc_prep` | python 3.9.18, pandas 2.0.3 | strict shell; fresh deduped input list restricted to configured sample directories; exact parent-directory genome matching (S1 never matches S10); per-record change logs; stale links/dirs cleared; dataset registry row replaced idempotently; outputs installed atomically |
+| bgc_count | `bgc_count` | python 3.9.18, biopython 1.81 | identical command; strict shell; stale output cleared; atomic temp output; fails closed when no output is produced |
+| antismash_overview | `antismash_overview` | python 3.9.18 | identical command; strict shell; stale output cleared; atomic temp output; fails closed when no output is produced |
+| downstream_bgc_prep | `downstream_bgc_prep` | python 3.9.18, pandas 2.0.3 | strict shell; fresh deduped input list restricted to configured sample directories; exact parent-directory genome matching (S1 never matches S10); per-record change logs record the final moved `VERSION_DIR` paths in `symlink_path` (the rule passes the final destination to the script; direct callers default to the output dir) so published paths are live symlinks after the staging move; stale links/dirs cleared; dataset registry row replaced idempotently; outputs installed atomically |
 | antismash_overview_gather | `antismash_overview_gather` | python 3.9.18, pandas 2.0.3 | strict shell; temp input cleanup via trap; output written to temp and atomically renamed (failure cannot be masked by trailing `rm`) |
 | copy_log_changes | `copy_log_changes` | bash/coreutils | strict shell; atomic replacement of processed log dir, stale logs cleared, fails when no change logs exist |
 | antismash_summary | `antismash_summary` | python 3.9.18, pandas 2.0.3 | strict shell; temp input cleanup via trap; atomic output rename |
 | fix_gtdb_taxonomy | `fix_gtdb_taxonomy` | python 3.9.18, pandas 2.0.3 | strict shell; temp input cleanup via trap; atomic output rename |
 | get_mibig_table | `get_mibig_table` | python 3.9.18, pandas 2.0.3 | strict shell; optional `mibig_staged_json=<dir>` copies a pre-staged MIBiG JSON directory into `resources/mibig/json` instead of wget/extract; both branches validate JSON presence, stage extraction privately, replace outputs atomically, and remove partial outputs on failure (default empty = upstream download) |
 | copy_mibig_table | `copy_mibig_table` | bash/coreutils | identical command |
-| csv_to_parquet | `csv_to_parquet` | python 3.9.18, pandas 2.0.3, pyarrow 14.0.2 | strict shell; staged output dir; every parquet re-read and checked for non-zero size, row/column match and declared-output presence; no `touch` placeholder — conversion failure fails the rule |
+| csv_to_parquet | `csv_to_parquet` | python 3.9.18, pandas 2.0.3, pyarrow 14.0.2 | strict shell; staged output dir; every parquet re-read and checked for non-zero size, row/column match and declared-output presence; no `touch` placeholder — conversion failure fails the rule; `depends_on` every branch rule writing under `data/processed/{project}` (CSV tables and result dirs that may contain CSVs) plus the main-path table producers, matching upstream's `csv=final_outputs` ordering so enabled-branch tables are never omitted from the warehouse |
 | prokka_gbk | `prokka_gbk` | prokka 1.14.6 | `when = config.input_type == 'gbk'`; default copy_custom_fasta/prokka/format_gbk now gate on `'fna'` (upstream resolves the same producer overlap with input-function branching) |
 | antismash (v6 branch) | `antismash_v6` | antiSMASH 6.x | `when = config.antismash_major == '6'`, envs/antismash6.yaml (upstream antismash_v6.yaml verbatim); consumes processed GenBank, runs `--genefinding-tool none`, declares GBK/JSON/ZIP, and depends on `antismash_db_setup_v6` |
 | write_dependency_versions | `write_dependency_versions` | python 3.9.18, pyyaml 6.0.1 | `when = config.write_dependency_versions`; upstream get_dependencies.py ported as scripts/write_dependency_versions.py (metadata/dependency_versions.json, upstream output path) |
@@ -192,15 +192,11 @@ survives inside the eggnog DB build (`create_dbs.py -m diamond`).
 
 ## Not ported (per-rule, upstream v1.1.2)
 
+The ported gated branch modules and their rules are documented in the
+fidelity table above; this section lists only upstream rules/modules with no
+ported counterpart in this repository.
+
 - **Group-level gaps (fidelity-table rows)**: `arts_extract`, `arts_allhits_combine`, `arts_bgctable_combine`, `arts_coretable_combine`, `arts_final`, `arts_knownhits_combine`, `checkm_out`, `gtdbtk_fna_fail`, `evaluate_gtdbtk_input`, `prokka_db_setup`, `install_bigscape`, `bigscape_no_mibig`, `bigscape_to_cytoscape`, `copy_bigscape`, `roary_reassign_pangene_categories`, `eggnog_roary`, `eggnog_roary_result_copy`, `deeptfactor_roary`, `diamond_roary`, `cblaster_bgc_db`, `antismash_sideload_gecco`, `gecco_aggregate`
-
-- **PPanGGOLiN (workflow/ppanggolin)**: `ppanggolin_BGC`, `ppanggolin_bgc_prep`, `ppanggolin_genome`, `ppanggolin_genome_borders`, `ppanggolin_genome_draw_spots`, `ppanggolin_genome_draw_tile_plot`, `ppanggolin_genome_draw_tile_plot_nocloud`, `ppanggolin_genome_draw_ucurve`, `ppanggolin_genome_families`, `ppanggolin_genome_gene_pres_abs`, `ppanggolin_genome_gexf`, `ppanggolin_genome_modules`, `ppanggolin_genome_partitions`, `ppanggolin_genome_projection`, `ppanggolin_genome_roary`, `ppanggolin_genome_roary_borders`, `ppanggolin_genome_roary_draw_spots`, `ppanggolin_genome_roary_draw_tile_plot`, `ppanggolin_genome_roary_draw_tile_plot_nocloud`, `ppanggolin_genome_roary_draw_ucurve`, `ppanggolin_genome_roary_families`, `ppanggolin_genome_roary_gene_pres_abs`, `ppanggolin_genome_roary_gexf`, `ppanggolin_genome_roary_modules`, `ppanggolin_genome_roary_partitions`, `ppanggolin_genome_roary_projection`, `ppanggolin_genome_roary_spot_modules`, `ppanggolin_genome_roary_write_regions`, `ppanggolin_genome_roary_write_spots`, `ppanggolin_genome_roary_write_stats`, `ppanggolin_genome_spot_modules`, `ppanggolin_genome_write_regions`, `ppanggolin_genome_write_spots`, `ppanggolin_genome_write_stats`
-
-- **LsABGC (workflow/lsabgc)**: `install_lsabgc_db`, `lsabgc_autoanalyze`, `lsabgc_prepare`, `lsabgc_prepare_tax`, `lsabgc_ready`
-
-- **Alleleome (workflow/Alleleome)**: `alleleome`, `prepare_alleleome`, `prepare_alleleome_fasta`
-
-- **BGC comparison (workflow/BGC)**: `antismash_colourmap`, `clinker`, `clinker_extract`, `clinker_gene_functions`, `downstream_bgc_prep_selection`, `getphylo`, `getphylo_prep`, `install_interproscan`, `interproscan`, `minimap2`, `mmseq_all`, `mmseqs2`, `mmseqs2_annotate_cog`, `mmseqs2_easy_cluster`, `mmseqs2_extract`, `mmseqs2_extract_cog`, `prep_clinker`, `prep_gbk_mmseqs2`, `prepare_aa_interproscan`, `prepare_aa_mmseqs2`
 
 - **Database (workflow/Database)**: `antismash_db_duckdb`, `antismash_json_extract`, `build_cdss_table`, `build_database`, `build_dna_sequences_table`, `build_regions_table`, `build_warehouse`, `get_dbt_template`
 
@@ -220,7 +216,14 @@ rerun safety, and env pin auditing. `python -m pip install pandas pyarrow
 biopython alive_progress requests PyYAML` is needed for the script-runtime
 tests; without them those tests skip and only the static/shell suite runs.
 Set `BGC_TEST_PYTHON=/path/to/python` to run them with a prepared interpreter
-(`OXO=/path/to/oxo-flow bash test/run.sh`).
+(`OXO=/path/to/oxo-flow bash test/run.sh`). `test/test_audit_2026_12_21.py`
+also runs without those extras: it drives the rendered `csv_to_parquet` rule
+shell on a `run_seqfu` branch table with a JSON parquet stub (real pandas CSV
+read), the rendered `downstream_bgc_prep` rule shell with real
+`bgc_downstream_prep_selection.py` plus stub `Bio`/`alive_progress`/helper
+scripts, and stubbed `bgc_count`/`antismash_overview` failure-injection shells,
+alongside engine dry-run/plan dependency checks and README/metadata drift
+guards.
 
 ## Live verification (bioinfo-wsx, oxo-flow 0.14.1, conda envs)
 
