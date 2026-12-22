@@ -54,6 +54,8 @@ echo "==> debug: expanded commands contain no literal {wildcards}"
 "$OXO" debug main.oxoflow 2>&1 | grep -qE '\{(sample|group|config\.)' && { echo "unexpanded wildcards in debug output"; exit 1; } || true
 
 echo "==> branch-flip: run_lsabgc=true shows the 5 lsabgc rules"
+# lsabgc_ready and lsabgc_autoanalyze consume the bigscape output and are
+# pruned when run_bigscape is off, so the prerequisite gate must be flipped too.
 sed -e 's/^run_lsabgc = false/run_lsabgc = true/' \
     -e 's/^run_bigscape = false/run_bigscape = true/' \
     main.oxoflow > .tmp.oxoflow

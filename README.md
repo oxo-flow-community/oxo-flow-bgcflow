@@ -33,9 +33,11 @@ and reporting.
 
 ### 1. Install oxo-flow
 
-Tested with **oxo-flow v0.38.0**, which is pinned (versioned asset + SHA-256)
-in CI and in the install command below; `main.oxoflow` declares
-`min_version = 0.38.0`.
+CI validates, lints, dry-runs and tests the workflow with **oxo-flow v0.38.0**,
+which is pinned (versioned asset + SHA-256) in CI and in the install command
+below; `main.oxoflow` declares `min_version = 0.38.0`. The earlier end-to-end
+verification recorded in [docs/verification.md](docs/verification.md) used
+oxo-flow 0.14.1 (see that file for its scope).
 
 ```bash
 curl -fL -o oxo-flow.tar.gz \
@@ -146,10 +148,12 @@ both `["S1", "S2"]`).
    genome using the schema below. `genome_id` must match the FASTA/GBK stem
    and the sample lists in `main.oxoflow`.
 3. Edit `main.oxoflow`:
-   - `[config]`: set `project` (names `data/processed/{project}/...`),
-     `raw_dir`, `samples_csv`, and keep `samples_list` in sync;
-   - `[[sample_groups]]` `samples`: this is the per-sample fan-out — set it
-     to your genome IDs:
+   - `[config]`: set `project` (names all processed outputs under
+     `data/processed/{project}/...`), `raw_dir`, `samples_csv`, and keep
+     `samples_list` in sync;
+   - `[[sample_groups]]` `name`/`samples`: `samples` is the per-sample
+     fan-out — set it to your genome IDs. `name` is a group label only and
+     does not need to match `project`:
 
      ```toml
      [[sample_groups]]
@@ -160,6 +164,9 @@ both `["S1", "S2"]`).
    - `[config] samples_list = ["genomeA", "genomeB"]` must contain the same
      IDs (the gathered `expand_inputs` patterns reference it). The sample
      table supplies metadata only and does not create the sample fan-out.
+     Project outputs always follow `config.project`, not the group `name`;
+     with `project = "my_project"` the processed antiSMASH results land under
+     `data/processed/my_project/antismash/...`.
 4. Validate, preview and run:
 
    ```bash
@@ -171,12 +178,15 @@ both `["S1", "S2"]`).
    Scalar config keys can also be overridden on the command line, for
    example
    `oxo-flow run main.oxoflow project=my_project raw_dir=raw samples_csv=config/my_samples.csv -j 4`;
-   the sample lists still need editing in `main.oxoflow`.
+   the sample lists still need editing in `main.oxoflow`. In that example
+   `my_project` becomes the project directory even though the group is named
+   `genomes`, and `oxo-flow dry-run` should report no blocked inputs.
 
 ### Sample table schema
 
-CSV with header; the shipped `config/samples.csv` is a CSV (pandas accepts
-tab-separated too if you generate TSV, but keep the header names exact):
+Comma-separated CSV with header; tab-separated files are not supported (the
+sample-table readers use pandas' default comma separator). The shipped
+`config/samples.csv` is a CSV; keep the header names exact:
 
 ```csv
 genome_id,source,organism,genus,species,strain,closest_placement_reference
@@ -211,7 +221,7 @@ quoted strings.
 | `antismash_major` / `antismash_version` | `7` / `7.1.0` | antiSMASH branch (`6` or `7`) and version label used in paths; set e.g. `6` / `6.1.1` together. |
 | `antismash_db_path` / `skip_antismash_db_setup` | `resources/antismash_db` / `false` | Prepared antiSMASH DB directory; `true` skips the download/prepare rule and uses the pre-staged directory. |
 | `antismash_taxon` | `bacteria` | antiSMASH taxon mode (`BGCFLOW_ANTISMASH_MODE`). |
-| `gtdb_release` / `gtdb_release_major` / `gtdb_release_version` | `220.0` / `220` / `r220` | GTDB release identifiers (table URL and API release label). |
+| `gtdb_release` / `gtdb_release_major` / `gtdb_release_version` | `220.0` / `220` / `r220` | GTDB release identifiers. `gtdb_release_major` is the API release label (`R{major}`) and, together with `gtdb_release`, the metadata-table release path (`release{major}/{release}`). `gtdb_release_version` (`r220`) is used only in the GTDB-Tk package URL for releases below major 220 (`gtdbtk_{version}_data.tar.gz`; major >= 220 uses the split package keyed on `gtdb_release_major`). |
 | `gtdb_api_base` | `https://gtdb-api.ecogenomic.org` | GTDB API base URL. |
 | `gtdb_offline` | `"False"` | Quoted string; `true` (case-insensitive) avoids the API/table fallback and returns user-provided/empty taxonomy. |
 | `gtdb_tax_paths` | `"[]"` | Quoted, space-separated string of user taxonomy TSV paths (`user_genome`, `classification` columns), e.g. `"/data/tax_a.tsv /data/tax_b.tsv"`; not a TOML list. `"[]"` is the placeholder for none. |
@@ -220,10 +230,10 @@ quoted strings.
 | `mibig_staged_json` | `""` | Pre-staged extracted `mibig_json_3.1/` directory; empty uses the upstream download/extract. |
 | `bgc_dataset` | `data/interim/bgcs/datasets.tsv` | Comparison dataset registry file. |
 | `samples_list` | `["S1", "S2"]` | TOML list; keep in sync with `[[sample_groups]]` `samples` and `genome_id` rows (see above). |
-| `run_seqfu`, `run_mash`, `run_fastani`, `run_checkm`, `run_gtdbtk`, `run_amrfinderplus`, `run_roary`, `run_eggnog`, `run_gecco`, `run_cblaster`, `run_arts`, `run_bigscape`, `run_bigslice`, `run_query_bigslice`, `run_automlst`, `run_deeptfactor`, `run_lsabgc`, `run_alleleome`, `run_ppanggolin`, `run_clinker`, `run_interproscan`, `run_mmseqs2`, `run_getphylo`, `run_diamond`, `run_mlst`, `run_refseq_masher`, `run_get_project_metadata` | `false` | Optional branch gates (all off by default, matching upstream). Enable with `run_mash=true` etc.; some chains have prerequisites (e.g. `run_alleleome`/`run_ppanggolin` need `run_roary`). |
+| `run_seqfu`, `run_mash`, `run_fastani`, `run_checkm`, `run_gtdbtk`, `run_amrfinderplus`, `run_roary`, `run_eggnog`, `run_gecco`, `run_cblaster`, `run_arts`, `run_bigscape`, `run_bigslice`, `run_query_bigslice`, `run_automlst`, `run_deeptfactor`, `run_lsabgc`, `run_alleleome`, `run_ppanggolin`, `run_clinker`, `run_interproscan`, `run_mmseqs2`, `run_getphylo`, `run_diamond`, `run_mlst`, `run_refseq_masher`, `run_get_project_metadata` | `false` | Optional branch gates (all off by default, matching upstream). Enable with `run_mash=true` etc.; some chains have prerequisites (`run_alleleome`/`run_ppanggolin` need `run_roary`; `run_lsabgc` needs `run_bigscape` for `lsabgc_ready`/`lsabgc_autoanalyze`). |
 | `roary_allow_degenerate_fallback` | `false` | Allow the documented header-only fallback only for a zero-exit Roary run with the exact known `Got a sequence without letters` message (mini fixtures); real failures always fail. |
 | `project_source` / `ncbi_genera` | `custom` / `""` | `custom` or `ncbi` input source; comma/space-separated genera for NCBI download. |
-| `write_dependency_versions` | `false` | Write `metadata/dependency_versions.json`. |
+| `write_dependency_versions` | `false` | Write `data/processed/{project}/metadata/dependency_versions.json`. |
 | `gecco_version` | `0.9.10` | GECCO version label passed to the gecco branch. |
 | `[defaults] threads` / rule resources | `4` on `prokka`/`antismash` | Default path threads; no memory limits are declared (see Requirements for antiSMASH memory guidance). |
 
@@ -282,10 +292,10 @@ producers are enabled) and write per-rule logs under `logs/`.
 | `antismash_db_setup` fails (download or prepare) | Network is required on first run; or pre-stage an already-prepared antiSMASH DB and pass `skip_antismash_db_setup=true antismash_db_path=/path/to/db`. Check `logs/antismash/antismash_db_setup.log`. |
 | MIBiG download fails | Use a pre-staged `mibig_json_3.1/` directory via `mibig_staged_json=/path/to/mibig_json_3.1`; see `logs/bigscape/get_mibig_table.log`. |
 | antiSMASH runs out of memory or is killed by the scheduler | No memory limit is declared in the workflow; antiSMASH dominates. Lower `-j`, request more memory for `antismash` in your scheduler/profile, or add `[rules.resources] memory` in `main.oxoflow`. |
-| An optional branch does not run | Check its `run_*` gate is true and its prerequisites are enabled (e.g. `run_alleleome`/`run_ppanggolin` need `run_roary`; large-DB branches need their databases/resources). `dry-run` lists skipped rules and reasons. |
+| An optional branch does not run | Check its `run_*` gate is true and its prerequisites are enabled (`run_alleleome`/`run_ppanggolin` need `run_roary`; `run_lsabgc` needs `run_bigscape` for `lsabgc_ready`/`lsabgc_autoanalyze`; large-DB branches need their databases/resources). `dry-run` lists skipped rules and reasons. |
 | Roary fails on the tiny synthetic fixture | Roary fails closed by default; only for the shipped degenerate fixture you may pass `roary_allow_degenerate_fallback=true` (it requires exit 0 + the exact known message). Real data uses the verbatim path. |
 | Conda solve/environment creation fails | Requires conda/mamba; environments are pinned in `envs/*.yaml` (default path uses `antismash`, `prokka`, `bgc_analytics`). Re-run after fixing network/solver issues. |
-| A rule failed and outputs are missing | Rules fail closed and stage outputs atomically; inspect the per-rule log under `logs/<stage>/<rule>/` or the engine log. Parquet conversion validates every table and fails on empty/corrupt output. |
+| A rule failed and outputs are missing | A failed rule exits non-zero, and most rules fail closed and replace outputs atomically (e.g. `format_gbk`, `antismash`, `copy_antismash`, `get_mibig_table`, and the strict gather/convert rules). Some upstream-verbatim rules write directly to their declared paths and can leave partial outputs on failure: `copy_mibig_table` (plain `cp`), `extract_meta_prokka`, and `prokka` (which passes `--force`). Inspect the per-rule log under `logs/<stage>/<rule>/` or the engine log; parquet conversion validates every table and fails on empty/corrupt output. |
 
 ## Source
 
@@ -305,7 +315,7 @@ attribution in [NOTICE.md](NOTICE.md).
 | format_gbk | `format_gbk` | python 3.9.18, biopython 1.81 | strict shell, atomic output; collision repair materializes repaired records before removing the temporary GBK, validates LOCUS layout without unchecked indexes; `Run date` defaults to the input GBK mtime (UTC) and is overridable with `SOURCE_DATE_EPOCH` for reproducible bytes |
 | antismash_db_setup | `antismash_db_setup` / `antismash_db_setup_v6` | antiSMASH 7.1.0 / 6.x | v7 rule keeps upstream `--prepare-data`; v6 rule (`antismash_db_setup_v6`) uses `--check-prereqs --databases` and v6 database paths; both strict shells. Optional `skip_antismash_db_setup=true` skips the download rule and uses a pre-staged prepared DB at `antismash_db_path` (default false = upstream) |
 | antismash | `antismash` | antiSMASH 7.1.0 | v7 branch, fail-closed status capture (`set -euo pipefail`), fresh staging output dir, validates GBK/JSON/ZIP before atomic install; `--reuse-result` only from a validated prior JSON copied under its original `{sample}.json` basename (antiSMASH names its outputs from that basename) and only the two documented reuse errors trigger a fresh retry; zero-region runs still emit all three declared files (`areas: []` in JSON); stale outputs never survive failure |
-| copy_antismash | `copy_antismash` | bash/coreutils | strict shell; atomically replaces output dir and validates every symlink targets an existing source (stale links removed) |
+| copy_antismash | `copy_antismash` | bash/coreutils | strict shell; atomically replaces output dir and validates every symlink targets an existing source (stale links removed); output path follows `config.project` so it matches `antismash_summary` inputs |
 | bgc_count | `bgc_count` | python 3.9.18, biopython 1.81 | identical command; strict shell; stale output cleared; atomic temp output; fails closed when no output is produced |
 | antismash_overview | `antismash_overview` | python 3.9.18 | identical command; strict shell; stale output cleared; atomic temp output; fails closed when no output is produced |
 | downstream_bgc_prep | `downstream_bgc_prep` | python 3.9.18, pandas 2.0.3 | strict shell; fresh deduped input list restricted to configured sample directories; exact parent-directory genome matching (S1 never matches S10); per-record change logs record the final moved `VERSION_DIR` paths in `symlink_path` (the rule passes the final destination to the script; direct callers default to the output dir) so published paths are live symlinks after the staging move; stale links/dirs cleared; dataset registry row replaced idempotently; outputs installed atomically |
@@ -315,10 +325,10 @@ attribution in [NOTICE.md](NOTICE.md).
 | fix_gtdb_taxonomy | `fix_gtdb_taxonomy` | python 3.9.18, pandas 2.0.3 | strict shell; temp input cleanup via trap; atomic output rename |
 | get_mibig_table | `get_mibig_table` | python 3.9.18, pandas 2.0.3 | strict shell; optional `mibig_staged_json=<dir>` copies a pre-staged MIBiG JSON directory into `resources/mibig/json` instead of wget/extract; both branches validate JSON presence, stage extraction privately, replace outputs atomically, and remove partial outputs on failure (default empty = upstream download) |
 | copy_mibig_table | `copy_mibig_table` | bash/coreutils | identical command |
-| csv_to_parquet | `csv_to_parquet` | python 3.9.18, pandas 2.0.3, pyarrow 14.0.2 | strict shell; staged output dir; every parquet re-read and checked for non-zero size, row/column match and declared-output presence; no `touch` placeholder — conversion failure fails the rule; `depends_on` all 63 processed-output producers (58 gated-branch rules writing under `data/processed/{project}` — CSV tables and result dirs that may contain CSVs — plus 5 main-path producers), matching upstream's `csv=final_outputs` ordering so enabled-branch tables are never omitted from the warehouse (`validate`: 126 rules / 258 dependencies) |
+| csv_to_parquet | `csv_to_parquet` | python 3.9.18, pandas 2.0.3, pyarrow 14.0.2 | strict shell; staged output dir; every parquet re-read and checked for non-zero size, row/column match and declared-output presence; no `touch` placeholder — conversion failure fails the rule; `depends_on` all 64 processed-output producers (58 gated-branch rules writing under `data/processed/{project}` — CSV tables and result dirs that may contain CSVs — plus 6 main-path producers), matching upstream's `csv=final_outputs` ordering so enabled-branch tables are never omitted from the warehouse (`validate`: 126 rules / 260 dependencies) |
 | prokka_gbk | `prokka_gbk` | prokka 1.14.6 | port-only GBK-input Prokka branch (`when = config.input_type == 'gbk'`; no upstream `prokka_gbk` rule — upstream's annotated-GenBank copy into the processed folder is the `format_gbk` + `copy_prokka_gbk` chain, with `copy_prokka_gbk` unported/excluded); default copy_custom_fasta/prokka/format_gbk now gate on `'fna'` |
 | antismash (v6 branch) | `antismash_v6` | antiSMASH 6.x | `when = config.antismash_major == '6'`, envs/antismash6.yaml (upstream antismash_v6.yaml verbatim); consumes processed GenBank, runs `--genefinding-tool none`, declares GBK/JSON/ZIP, and depends on `antismash_db_setup_v6` |
-| write_dependency_versions | `write_dependency_versions` | python 3.9.18, pyyaml 6.0.1 | `when = config.write_dependency_versions`; upstream get_dependencies.py ported as scripts/write_dependency_versions.py (metadata/dependency_versions.json, upstream output path) |
+| write_dependency_versions | `write_dependency_versions` | python 3.9.18, pyyaml 6.0.1 | `when = config.write_dependency_versions`; upstream get_dependencies.py ported as scripts/write_dependency_versions.py (`data/processed/{project}/metadata/dependency_versions.json`) |
 | seqfu_stats / seqfu_combine | `seqfu_stats` / `seqfu_combine` | seqfu 1.20.3 | `when = config.run_seqfu`; combine gathers via expand_inputs |
 | mash / mash_convert | `mash` / `mash_convert` | mash 2.3 | `when = config.run_mash`; convert_triangular_matrix.py verbatim; strict shell, fresh atomic input list/matrix (no rerun append) |
 | fastani / fastani_convert | `fastani` / `fastani_convert` | fastani 1.33 | `when = config.run_fastani`; strict shell, fresh atomic input list/outputs (no rerun append; stale outputs cleared) |
@@ -330,10 +340,10 @@ attribution in [NOTICE.md](NOTICE.md).
 | fetch_bigslice_db / query_bigslice / summarize_bigslice_query / annotate_bigfam_hits | `fetch_bigslice_db` / `query_bigslice` / `summarize_bigslice_query` / `annotate_bigfam_hits` | bigslice + python | `when = config.run_query_bigslice`; fetch_bigslice_db downloads the BiG-FAM full-run-result bundle (~18GB, bioinformatics.nl — verified alive 2026-08) |
 | automlst_wrapper / automlst_wrapper_out / prep_automlst_gbk / install_automlst_wrapper | `automlst_wrapper` / `automlst_wrapper_out` / `prep_automlst_gbk` / `install_automlst_wrapper` | automlst-simplified-wrapper 0.1.2 (python 2.7 env) | `when = config.run_automlst`; install downloads the release zip (not a git clone); scripts verbatim |
 | arts + 6 arts_* rules | `arts` | arts env (upstream pins) | `when = config.run_arts`; needs the ARTS reference bundle in resources/arts; arts_extract + the 5 arts_*_combine/final report rules not ported (arts_extract_all.py is shipped but no rule consumes it) |
-| roary / roary_out / roary_reassign_pangene_categories / eggnog_roary / eggnog_roary_result_copy / deeptfactor_roary / diamond_roary | `roary` / `roary_out` | roary 3.13.0 | `when = config.run_roary`; verbatim flags (-i 80 -g 80000 -e -n -r -v); fail-closed strict shell (no `|| true`), fresh staged output; header-only fallback only when `roary_allow_degenerate_fallback=true` (default false) AND exit 0 AND current-run log contains the exact documented message `Got a sequence without letters`, with a provenance note; the reassign / eggnog_roary / deeptfactor_roary / diamond_roary report rules not ported |
+| roary / roary_out / roary_reassign_pangene_categories / eggnog_roary / eggnog_roary_result_copy / deeptfactor_roary / diamond_roary | `roary` / `roary_out` | roary 3.13.0 | `when = config.run_roary`; verbatim flags (-i 80 -g 80000 -e -n -r -v); fail-closed strict shell (no `\|\| true` error masking), fresh staged output; header-only fallback only when `roary_allow_degenerate_fallback=true` (default false) AND exit 0 AND current-run log contains the exact documented message `Got a sequence without letters`, with a provenance note; the reassign / eggnog_roary / deeptfactor_roary / diamond_roary report rules not ported |
 | install_eggnog / eggnog | `install_eggnog` / `eggnog` | eggnog-mapper 2.1.6 | `when = config.run_eggnog`; DB download + create_dbs.py as upstream |
 | deeptfactor / deeptfactor_setup / deeptfactor_to_json / deeptfactor_summary | `deeptfactor` / `deeptfactor_setup` / `deeptfactor_to_json` / `deeptfactor_summary` | deeptfactor (bitbucket, ~23MB) | `when = config.run_deeptfactor`; setup git-clones the unpinned bitbucket repo (model bundle included — verified public 2026-08); env is upstream's python 3.6 + pytorch 1.10.2 pin |
-| install_lsabgc_db / lsabgc_prepare / lsabgc_ready / lsabgc_prepare_tax / lsabgc_autoanalyze | same names | lsaBGC 1.52 (env) | `when = config.run_lsabgc`; standalone workflow/lsabgc entrypoint; lsaBGC software installed by install_lsabgc_db (upstream env post-deploy equivalent); lsabgc_ready consumes the port's bigscape output path (upstream layout differs); prepare run-blocks extracted to scripts/lsabgc_prepare{,_tax}.py |
+| install_lsabgc_db / lsabgc_prepare / lsabgc_ready / lsabgc_prepare_tax / lsabgc_autoanalyze | same names | lsaBGC 1.52 (env) | `when = config.run_lsabgc`; needs `run_bigscape` for `lsabgc_ready`/`lsabgc_autoanalyze`; standalone workflow/lsabgc entrypoint; lsaBGC software installed by install_lsabgc_db (upstream env post-deploy equivalent); lsabgc_ready consumes the port's bigscape output path (upstream layout differs); prepare run-blocks extracted to scripts/lsabgc_prepare{,_tax}.py |
 | prepare_alleleome / prepare_alleleome_fasta / alleleome | same names | Core-Alleleome 0.1.0 (env pip) | `when = config.run_alleleome`; needs run_roary (upstream chains alleleome off the pangenome); env is upstream's verbatim pin set (Core-Alleleome v0.1.0 pip-installed from GitHub in-env); scripts copied verbatim |
 | ppanggolin_bgc_prep + ppanggolin_BGC / ppanggolin_genome + 15 write/draw rules / ppanggolin_genome_roary + 15 write/draw rules | same names | PPanGGOLiN 1.2.105 | `when = config.run_ppanggolin`; both chains ported one-to-one (workflow/ppanggolin entrypoint incl. ppanggolin_roary.smk); genome_roary seeds clustering from roary (--clusters + --infer_singletons); ppanggolin_bgc_prep run-block extracted to scripts/ppanggolin_bgc_prep.py; env verbatim (ppanggolin 1.2.105, no post-deploy) |
 | antismash_colourmap / prep_clinker / clinker_gene_functions / clinker / clinker_extract | same names | clinker 0.0.28 | `when = config.run_clinker`; workflow/BGC comparison entrypoint (clinker.smk); input = downstream_bgc_prep symlink dir (upstream get_bgc_inputs lambda); prep_clinker.py / clinker_extract.py / get_antismash_gene_kind.py verbatim |
@@ -410,7 +420,12 @@ antiSMASH failures/reuse/zero-region basename behavior, parquet conversion and
 validation, install markers, MIBiG download rerun safety, downstream
 idempotence/exact sample selection/multi-record logs, GTDB concurrent fallback
 locking, Roary fail-closed fallback gating, mash/fastANI rerun safety, and env
-pin auditing. Without the optional Python packages, script-runtime tests skip
+pin auditing. `test/test_readme_usability.py` guards the README contracts
+(Markdown table cell consistency across root docs with a mutation self-test,
+own-genome `project`/`copy_antismash` path alignment via engine dry-run,
+CSV-only sample-table guidance with an executed reader test, branch
+prerequisite disclosure, and config-table/output-path accuracy). Without the
+optional Python packages, script-runtime tests skip
 and only the static/shell suite runs. `test/test_rule_sweep_and_docs.py` needs
 `pandas` only for its 3 `csv_to_parquet` tests (parquet backend stubbed with
 JSON; real pandas CSV read), which skip when pandas is absent; its other 21

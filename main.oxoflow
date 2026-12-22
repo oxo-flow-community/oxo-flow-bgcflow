@@ -81,7 +81,7 @@ run_bigslice = false                # upstream pipelines.bigslice
 run_query_bigslice = false          # upstream pipelines.query-bigslice (needs the 18GB BiG-FAM bundle)
 run_automlst = false                # upstream pipelines.automlst-wrapper
 run_deeptfactor = false             # upstream pipelines.deeptfactor
-run_lsabgc = false                  # upstream pipelines.lsabgc (standalone workflow/lsabgc entrypoint)
+run_lsabgc = false                  # upstream pipelines.lsabgc (standalone workflow/lsabgc entrypoint; lsabgc_ready/lsabgc_autoanalyze need run_bigscape)
 run_alleleome = false               # upstream pipelines.alleleome (needs run_roary)
 run_ppanggolin = false              # upstream pipelines.ppanggolin (needs run_roary for the genome_roary chain)
 run_clinker = false                 # upstream workflow/BGC entrypoint, rules_bgc.yaml final_outputs
@@ -435,18 +435,21 @@ description = "Symlink antiSMASH results from interim into the project processed
 # oxo-flow links producer -> consumer by exact output path, so the input must
 # be antismash's declared files, not the result directory that contains them
 # (a bare directory input fails with "missing required source inputs").
+# Output paths use config.project (not the sample-group label) so they match
+# antismash_summary's expand_inputs and the documented data/processed tree
+# when project differs from the group name.
 input = [
     "data/interim/antismash/{config.antismash_version}/{sample}/{sample}.gbk",
     "data/interim/antismash/{config.antismash_version}/{sample}/{sample}.json",
     "data/interim/antismash/{config.antismash_version}/{sample}/{sample}.zip",
 ]
-output = ["data/processed/{group}/antismash/{config.antismash_version}/{sample}"]
+output = ["data/processed/{config.project}/antismash/{config.antismash_version}/{sample}"]
 depends_on = ["antismash", "antismash_v6"]
-log = "logs/antismash/copy_antismash/copy_antismash_{config.antismash_version}-{sample}-{group}.log"
+log = "logs/antismash/copy_antismash/copy_antismash_{config.antismash_version}-{sample}-{config.project}.log"
 tags = ["antismash"]
 shell = """
 set -euo pipefail
-LOG="logs/antismash/copy_antismash/copy_antismash_{config.antismash_version}-{sample}-{group}.log"
+LOG="logs/antismash/copy_antismash/copy_antismash_{config.antismash_version}-{sample}-{config.project}.log"
 mkdir -p "$(dirname "$LOG")"
 : >> "$LOG"
 SRC="data/interim/antismash/{config.antismash_version}/{sample}"
@@ -1003,6 +1006,7 @@ depends_on = [
     "getphylo",
     "create_diamond_db",
     "get_project_metadata",
+    "copy_antismash",
     "antismash_overview_gather",
     "antismash_summary",
     "copy_log_changes",
