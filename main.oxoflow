@@ -14,6 +14,7 @@
 [workflow]
 name = "bgcflow"
 version = "1.1.2"
+min_version = "0.38.0"  # tested with oxo-flow 0.38.0 (CI-pinned)
 description = "Biosynthetic gene cluster analysis across genomes — oxo-flow port of NBChub/bgcflow: genome input, prokka annotation, antiSMASH, BGC comparison prep, summary tables, data warehouse"
 author = "oxo-flow-community"
 
@@ -28,9 +29,9 @@ antismash_major = "7"                  # 6 or 7 (selects the v6/v7 rule branches
 antismash_version = "7.1.0"            # matches envs/antismash.yaml bioconda::antismash=7.1.0 (set e.g. 6.1.1 with antismash_major=6)
 antismash_db_path = "resources/antismash_db"   # upstream resources_path.antismash_db
 # When true, skip antismash_db_setup and use a pre-staged, already-prepared
-# antiSMASH database directory at antismash_db_path (e.g. staged under
-# BENCH_HOME/refdata and passed with --arg). Default false keeps the upstream
-# download + prepare command unchanged.
+# antiSMASH database directory at antismash_db_path (pass the staged directory
+# with --arg or edit the path). Default false keeps the upstream download +
+# prepare command unchanged.
 skip_antismash_db_setup = false
 antismash_taxon = "bacteria"           # upstream env var BGCFLOW_ANTISMASH_MODE
 # GTDB taxonomy (upstream rule_parameters.install_gtdbtk + use_gtdb_api)
@@ -55,7 +56,8 @@ mibig_staged_json = ""
 bgc_dataset = "data/interim/bgcs/datasets.tsv"
 
 # --- non-default branches (upstream rule_parameters, all false by default) ---
-# see rules/branches.oxoflow; samples_list is the engine-injected sample ids
+# see rules/branches.oxoflow. Sample fan-out is [[sample_groups]] below; keep
+# samples_list in sync with it and with the genome_id rows of samples_csv.
 samples_list = ["S1", "S2"]
 run_seqfu = false
 run_mash = false
@@ -79,7 +81,7 @@ run_bigslice = false                # upstream pipelines.bigslice
 run_query_bigslice = false          # upstream pipelines.query-bigslice (needs the 18GB BiG-FAM bundle)
 run_automlst = false                # upstream pipelines.automlst-wrapper
 run_deeptfactor = false             # upstream pipelines.deeptfactor
-run_lsabgc = false                  # upstream pipelines.lsabgc (standalone workflow/lsabgc entrypoint)
+run_lsabgc = false                  # upstream pipelines.lsabgc (standalone workflow/lsabgc entrypoint; lsabgc_ready/lsabgc_autoanalyze need run_bigscape)
 run_alleleome = false               # upstream pipelines.alleleome (needs run_roary)
 run_ppanggolin = false              # upstream pipelines.ppanggolin (needs run_roary for the genome_roary chain)
 run_clinker = false                 # upstream workflow/BGC entrypoint, rules_bgc.yaml final_outputs
@@ -433,18 +435,21 @@ description = "Symlink antiSMASH results from interim into the project processed
 # oxo-flow links producer -> consumer by exact output path, so the input must
 # be antismash's declared files, not the result directory that contains them
 # (a bare directory input fails with "missing required source inputs").
+# Output paths use config.project (not the sample-group label) so they match
+# antismash_summary's expand_inputs and the documented data/processed tree
+# when project differs from the group name.
 input = [
     "data/interim/antismash/{config.antismash_version}/{sample}/{sample}.gbk",
     "data/interim/antismash/{config.antismash_version}/{sample}/{sample}.json",
     "data/interim/antismash/{config.antismash_version}/{sample}/{sample}.zip",
 ]
-output = ["data/processed/{group}/antismash/{config.antismash_version}/{sample}"]
+output = ["data/processed/{config.project}/antismash/{config.antismash_version}/{sample}"]
 depends_on = ["antismash", "antismash_v6"]
-log = "logs/antismash/copy_antismash/copy_antismash_{config.antismash_version}-{sample}-{group}.log"
+log = "logs/antismash/copy_antismash/copy_antismash_{config.antismash_version}-{sample}-{config.project}.log"
 tags = ["antismash"]
 shell = """
 set -euo pipefail
-LOG="logs/antismash/copy_antismash/copy_antismash_{config.antismash_version}-{sample}-{group}.log"
+LOG="logs/antismash/copy_antismash/copy_antismash_{config.antismash_version}-{sample}-{config.project}.log"
 mkdir -p "$(dirname "$LOG")"
 : >> "$LOG"
 SRC="data/interim/antismash/{config.antismash_version}/{sample}"
@@ -1001,6 +1006,7 @@ depends_on = [
     "getphylo",
     "create_diamond_db",
     "get_project_metadata",
+    "copy_antismash",
     "antismash_overview_gather",
     "antismash_summary",
     "copy_log_changes",

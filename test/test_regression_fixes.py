@@ -1,4 +1,4 @@
-"""Executed regression tests for the 2026-12-20 scientific audit fixes."""
+"""Executed regression tests for scientific/script fixes."""
 
 import io
 import json

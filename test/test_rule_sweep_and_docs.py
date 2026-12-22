@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Executed + static regression tests for the 2026-12-21 audit findings.
+"""Executed + static regression tests for rule-manifest, README and metadata contracts.
 
 - data warehouse ordering: every branch rule writing under the project
   processed directory is a depends_on of csv_to_parquet; a run_seqfu target
@@ -1587,7 +1587,7 @@ class DocsMetadataCoverageTest(unittest.TestCase):
             "rules = mod.all_rules()\n"
             "assert len(rules) == 126, len(rules)\n"
             "assert all(r.get('description') for r in rules.values())\n"
-            "assert len(rules['csv_to_parquet']['depends_on']) == 63\n"
+            "assert len(rules['csv_to_parquet']['depends_on']) == 64\n"
             "assert 'set -euo pipefail' in rules['bgc_count']['shell']\n"
             "print('fallback-ok')\n"
         )
