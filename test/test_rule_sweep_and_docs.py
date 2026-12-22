@@ -1121,6 +1121,12 @@ class DocsMetadataCoverageTest(unittest.TestCase):
         meta = json.loads((REPO / "metadata.json").read_text())
         self.assertEqual(meta["rule_count"], len(names))
         self.assertEqual(sorted(meta["scope"]), names)
+        # Ports declare the UPSTREAM workflow engine (workflow-repo-spec:
+        # nextflow|snakemake for ports; oxo-flow is only for originals).
+        # The oxo-flow runtime requirement lives in installation.engine.
+        self.assertEqual(meta.get("origin"), "port")
+        self.assertEqual(meta.get("engine"), "snakemake")
+        self.assertEqual(meta.get("source", {}).get("repo"), "NBChub/bgcflow")
 
     def test_upstream_rule_sweep_classification(self):
         manifest = set(all_rules())

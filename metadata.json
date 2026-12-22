@@ -3,7 +3,7 @@
   "title": "Biosynthetic gene cluster (BGC) genome mining: annotation, antiSMASH and data warehouse",
   "origin": "port",
   "rating": "live-verified",
-  "engine": "oxo-flow",
+  "engine": "snakemake",
   "source": {
     "repo": "NBChub/bgcflow",
     "url": "https://github.com/NBChub/bgcflow",
