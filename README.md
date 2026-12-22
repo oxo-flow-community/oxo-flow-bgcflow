@@ -235,7 +235,7 @@ quoted strings.
 | `project_source` / `ncbi_genera` | `custom` / `""` | `custom` or `ncbi` input source; comma/space-separated genera for NCBI download. |
 | `write_dependency_versions` | `false` | Write `data/processed/{project}/metadata/dependency_versions.json`. |
 | `gecco_version` | `0.9.10` | GECCO version label passed to the gecco branch. |
-| `[defaults] threads` / rule resources | `4` on `prokka`/`antismash` | Default path threads; no memory limits are declared (see Requirements for antiSMASH memory guidance). |
+| `[rules.resources] threads` (per rule) | `4` on `prokka`/`antismash` | Per-rule thread resources declared in `main.oxoflow` (there is no `[defaults]` section); no memory limits are declared (see Requirements for antiSMASH memory guidance). |
 
 Branch enable example: `oxo-flow dry-run main.oxoflow run_mash=true` (then
 `oxo-flow run main.oxoflow run_mash=true`), or edit the `run_*` gate in
@@ -295,7 +295,7 @@ producers are enabled) and write per-rule logs under `logs/`.
 | An optional branch does not run | Check its `run_*` gate is true and its prerequisites are enabled (`run_alleleome`/`run_ppanggolin` need `run_roary`; `run_lsabgc` needs `run_bigscape` for `lsabgc_ready`/`lsabgc_autoanalyze`; large-DB branches need their databases/resources). `dry-run` lists skipped rules and reasons. |
 | Roary fails on the tiny synthetic fixture | Roary fails closed by default; only for the shipped degenerate fixture you may pass `roary_allow_degenerate_fallback=true` (it requires exit 0 + the exact known message). Real data uses the verbatim path. |
 | Conda solve/environment creation fails | Requires conda/mamba; environments are pinned in `envs/*.yaml` (default path uses `antismash`, `prokka`, `bgc_analytics`). Re-run after fixing network/solver issues. |
-| A rule failed and outputs are missing | A failed rule exits non-zero, and most rules fail closed and replace outputs atomically (e.g. `format_gbk`, `antismash`, `copy_antismash`, `get_mibig_table`, and the strict gather/convert rules). Some upstream-verbatim rules write directly to their declared paths and can leave partial outputs on failure: `copy_mibig_table` (plain `cp`), `extract_meta_prokka`, and `prokka` (which passes `--force`). Inspect the per-rule log under `logs/<stage>/<rule>/` or the engine log; parquet conversion validates every table and fails on empty/corrupt output. |
+| A rule failed and outputs are missing | A failed rule exits non-zero. The hardened default-path and gather/convert rules fail closed (`set -euo pipefail` plus fail-closed output checks) and replace outputs atomically via staging/scratch (e.g. `format_gbk`, `antismash`, `copy_antismash`, `get_mibig_table`, and the strict gather/convert rules). Most gated branch rules are upstream-verbatim and write directly to their declared paths without staging, so a mid-run failure can leave partial outputs there (e.g. `bigscape`, `interproscan`, `prepare_aa_mmseqs2`, `ppanggolin_genome`, `lsabgc_ready`); the default-path direct writers `copy_mibig_table` (plain `cp`), `extract_meta_prokka`, and `prokka` (which passes `--force`) behave the same way. Inspect the per-rule log under `logs/<stage>/<rule>/` or the engine log; parquet conversion validates every table and fails on empty/corrupt output. |
 
 ## Source
 

@@ -196,11 +196,27 @@ def atomic_claim_errors(readme):
         return ["README troubleshooting atomic-output row missing"]
     if "Rules fail closed and stage outputs atomically" in row:
         errors.append("README makes the blanket atomic-output claim")
-    if "most rules fail closed and replace outputs atomically" not in row:
-        errors.append("README atomic-output row must qualify the claim")
-    for token in ("copy_mibig_table", "extract_meta_prokka", "prokka"):
+    if "most rules" in row:
+        errors.append(
+            "README atomic-output row must not scope the claim to 'most rules' "
+            "(branch rules are upstream-verbatim direct writers)"
+        )
+    if "hardened default-path and gather/convert rules fail closed" not in row:
+        errors.append(
+            "README atomic-output row must scope the atomic claim to the "
+            "hardened default-path/gather rules"
+        )
+    if "write directly to their declared paths" not in row:
+        errors.append(
+            "README atomic-output row must state branch rules write directly"
+        )
+    for token in ("copy_mibig_table", "extract_meta_prokka", "prokka",
+                  "bigscape", "interproscan", "prepare_aa_mmseqs2",
+                  "ppanggolin_genome", "lsabgc_ready"):
         if token not in row:
-            errors.append(f"README atomic-output row must name direct-write exception {token}")
+            errors.append(
+                f"README atomic-output row must name direct-write rule {token}"
+            )
     return errors
 
 
@@ -443,15 +459,33 @@ class FailureOutputClaimTests(unittest.TestCase):
         readme = (REPO / "README.md").read_text()
         self.assertEqual(atomic_claim_errors(readme), [])
         rules = all_rules()
-        self.assertNotIn("set -euo pipefail", rules["copy_mibig_table"]["shell"])
+        # Every rule the README names as a direct writer must really lack a
+        # strict shell (the honest-scoping facts behind the wording).
+        for name in ("copy_mibig_table", "extract_meta_prokka", "prokka",
+                     "bigscape", "interproscan", "prepare_aa_mmseqs2",
+                     "ppanggolin_genome", "lsabgc_ready"):
+            self.assertNotIn(
+                "set -euo pipefail", rules[name]["shell"], name)
         self.assertIn("cp ", rules["copy_mibig_table"]["shell"])
         self.assertIn("--force", rules["prokka"]["shell"])
-        self.assertNotIn("set -euo pipefail", rules["extract_meta_prokka"]["shell"])
+        # Mutation: regressing to a global "most rules" claim is caught.
         mutated = readme.replace(
-            "A failed rule exits non-zero, and most rules fail closed "
-            "and replace outputs atomically",
-            "Rules fail closed and stage outputs atomically",
+            "The hardened default-path and gather/convert rules fail closed",
+            "Most rules fail closed and replace outputs atomically",
         )
+        self.assertNotEqual(mutated, readme)
+        self.assertTrue(atomic_claim_errors(mutated))
+        # Mutation: dropping the branch direct-writer list is caught.
+        mutated = readme.replace(
+            "`bigscape`, `interproscan`, `prepare_aa_mmseqs2`, "
+            "`ppanggolin_genome`, `lsabgc_ready`",
+            "`copy_mibig_table`",
+        )
+        self.assertNotEqual(mutated, readme)
+        self.assertTrue(atomic_claim_errors(mutated))
+        # Mutation: removing the row entirely is caught.
+        mutated = readme.replace(
+            "| A rule failed and outputs are missing |", "| Unrelated row |", 1)
         self.assertNotEqual(mutated, readme)
         self.assertTrue(atomic_claim_errors(mutated))
 
@@ -485,6 +519,37 @@ class ConfigPrecisionTests(unittest.TestCase):
             "GTDB release identifiers.", "GTDB release identifiers (table URL and API release label)."
         )
         self.assertTrue(config_precision_errors(mutated))
+
+    def test_threads_row_names_per_rule_resources(self):
+        # D12: the threads row must reference the per-rule
+        # [rules.resources] declarations, not a nonexistent [defaults]
+        # section (main.oxoflow has no [defaults]; prokka/antismash declare
+        # [rules.resources] threads = 4).
+        readme = (REPO / "README.md").read_text()
+
+        def threads_row(text):
+            config = _section(
+                text, "### Configuration defaults and units", "### Outputs")
+            for line in config.splitlines():
+                if line.strip().startswith("| `[rules.resources] threads`"):
+                    return line.strip()
+            return ""
+
+        row = threads_row(readme)
+        self.assertTrue(row, "README config-table threads row missing")
+        self.assertIn("no `[defaults]` section", row)
+        self.assertIn("`4` on `prokka`/`antismash`", row)
+        self.assertNotIn("| `[defaults] threads`", readme)
+        main_text = (REPO / "main.oxoflow").read_text()
+        self.assertNotIn("[defaults]", main_text)
+        self.assertIn("[rules.resources]\nthreads = 4", main_text)
+        # Mutation: regressing to the nonexistent [defaults] wording makes
+        # the contract row undiscoverable (the guard above fails).
+        mutated = readme.replace(
+            "| `[rules.resources] threads` (per rule) |",
+            "| `[defaults] threads` / rule resources |", 1)
+        self.assertNotEqual(mutated, readme)
+        self.assertEqual(threads_row(mutated), "")
 
 
 if __name__ == "__main__":
