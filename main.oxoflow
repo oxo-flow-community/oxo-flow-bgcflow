@@ -14,6 +14,7 @@
 [workflow]
 name = "bgcflow"
 version = "1.1.2"
+min_version = "0.38.0"  # tested with oxo-flow 0.38.0 (CI-pinned)
 description = "Biosynthetic gene cluster analysis across genomes — oxo-flow port of NBChub/bgcflow: genome input, prokka annotation, antiSMASH, BGC comparison prep, summary tables, data warehouse"
 author = "oxo-flow-community"
 
@@ -28,9 +29,9 @@ antismash_major = "7"                  # 6 or 7 (selects the v6/v7 rule branches
 antismash_version = "7.1.0"            # matches envs/antismash.yaml bioconda::antismash=7.1.0 (set e.g. 6.1.1 with antismash_major=6)
 antismash_db_path = "resources/antismash_db"   # upstream resources_path.antismash_db
 # When true, skip antismash_db_setup and use a pre-staged, already-prepared
-# antiSMASH database directory at antismash_db_path (e.g. staged under
-# BENCH_HOME/refdata and passed with --arg). Default false keeps the upstream
-# download + prepare command unchanged.
+# antiSMASH database directory at antismash_db_path (pass the staged directory
+# with --arg or edit the path). Default false keeps the upstream download +
+# prepare command unchanged.
 skip_antismash_db_setup = false
 antismash_taxon = "bacteria"           # upstream env var BGCFLOW_ANTISMASH_MODE
 # GTDB taxonomy (upstream rule_parameters.install_gtdbtk + use_gtdb_api)
@@ -55,7 +56,8 @@ mibig_staged_json = ""
 bgc_dataset = "data/interim/bgcs/datasets.tsv"
 
 # --- non-default branches (upstream rule_parameters, all false by default) ---
-# see rules/branches.oxoflow; samples_list is the engine-injected sample ids
+# see rules/branches.oxoflow. Sample fan-out is [[sample_groups]] below; keep
+# samples_list in sync with it and with the genome_id rows of samples_csv.
 samples_list = ["S1", "S2"]
 run_seqfu = false
 run_mash = false

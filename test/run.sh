@@ -169,7 +169,7 @@ grep -qE "^[[:space:]]*[0-9]+\. get_project_metadata[[:space:]]+\[(run|RUN)(:[^]
 trap - EXIT
 rm -f .tmp.oxoflow
 
-echo "==> runtime audit-fix tests (executed rule shells + scripts)"
+echo "==> runtime regression tests (executed rule shells + scripts)"
 for t in test/test_*.py; do
     echo "--> $t"
     "$TEST_PYTHON" "$t"

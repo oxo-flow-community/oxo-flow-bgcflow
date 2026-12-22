@@ -9,7 +9,7 @@
 [![CI](https://github.com/oxo-flow-community/oxo-flow-bgcflow/actions/workflows/ci.yml/badge.svg)](https://github.com/oxo-flow-community/oxo-flow-bgcflow/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 
-> ⇄ Official port of [`NBChub/bgcflow`](https://github.com/NBChub/bgcflow) @ `v1.1.2` — same tools, same versions, same commands. Part of the [oxo-flow-community catalog](https://oxo-flow-community.github.io/).
+> ⇄ Port of [`NBChub/bgcflow`](https://github.com/NBChub/bgcflow) @ `v1.1.2` — same tools and pinned versions; see [Fidelity](#fidelity) and [Not ported](#not-ported-per-rule-upstream-v112) for the documented differences. Part of the [oxo-flow-community catalog](https://oxo-flow-community.github.io/).
 
 This workflow takes a set of your own bacterial genomes and takes them
 end-to-end through biosynthetic gene cluster (BGC) discovery: prokka
@@ -21,20 +21,33 @@ dataset registry, visualization mapping), and conversion of all result tables
 into a parquet data warehouse — ready for downstream comparison, exploration,
 and reporting.
 
+**Contents:** [Installation](#installation) · [Usage](#usage) ·
+[Running on your own genomes](#running-on-your-own-genomes) ·
+[Sample table schema](#sample-table-schema) ·
+[Configuration defaults and units](#configuration-defaults-and-units) ·
+[Outputs](#outputs) · [Troubleshooting](#troubleshooting) ·
+[Fidelity](#fidelity) · [Not ported](#not-ported-per-rule-upstream-v112) ·
+[Test](#test) · [Verification notes](#verification-notes)
+
 ## Installation
 
 ### 1. Install oxo-flow
 
-Requires **oxo-flow >= 0.12.0**. The release binary (recommended):
+Tested with **oxo-flow v0.38.0**, which is pinned (versioned asset + SHA-256)
+in CI and in the install command below; `main.oxoflow` declares
+`min_version = 0.38.0`.
 
 ```bash
 curl -fL -o oxo-flow.tar.gz \
-  https://github.com/Traitome/oxo-flow/releases/latest/download/oxo-flow-latest-x86_64-unknown-linux-gnu.tar.gz
+  https://github.com/Traitome/oxo-flow/releases/download/v0.38.0/oxo-flow-v0.38.0-x86_64-unknown-linux-gnu.tar.gz
+echo "a8896481d03e1145925c1c3b58676ca8a3015d6ee657ff661d0b9ce9180cd84e  oxo-flow.tar.gz" | sha256sum -c -
 tar xzf oxo-flow.tar.gz && sudo mv oxo-flow /usr/local/bin/
+oxo-flow --version   # expect 0.38.0
 ```
 
 Alternatively, conda users may `conda install -c bioconda oxo-flow-cli` — note
-it may lag behind releases; binaries for other platforms are on the
+it may lag behind releases; verify `oxo-flow --version` is >= 0.38.0. Binaries
+for other platforms are on the
 [releases page](https://github.com/Traitome/oxo-flow/releases).
 
 ### 2. Get this workflow
@@ -44,14 +57,26 @@ git clone https://github.com/oxo-flow-community/oxo-flow-bgcflow.git
 cd oxo-flow-bgcflow
 ```
 
+Run commands from the repository root: `raw_dir`, `samples_csv`, `data/`,
+`resources/` and `logs/` are relative to the working directory by default.
+
 ### 3. Requirements
 
 **Reference data you must provide:**
 
 - One genome FASTA per genome, `{config.raw_dir}/fasta/<genome_id>.fna`
   (`raw_dir` defaults to `test/fixtures/raw`; `.fna`/`.fasta`/`.fa` are all
-  accepted) — see `config/samples.csv` for the sample table format (columns
-  `genome_id,source,organism,genus,species,strain`).
+  accepted; keep exactly one extension per genome). For `input_type = "gbk"`
+  provide `{config.raw_dir}/gbk/<genome_id>.gbk` instead.
+- A sample table CSV (`config.samples_csv`, default `config/samples.csv`) with
+  columns `genome_id,source,organism,genus,species,strain,closest_placement_reference`
+  (the last column is required and may be empty; see
+  [Sample table schema](#sample-table-schema)).
+- The sample list in `[[sample_groups]]` **and** `[config] samples_list` in
+  `main.oxoflow` must match the `genome_id` rows of your sample table. The
+  sample table supplies metadata only — **it does not create the sample
+  fan-out**; edit `main.oxoflow` for your genomes (see
+  [Running on your own genomes](#running-on-your-own-genomes)).
 - Optional: GTDB offline taxonomy TSVs (space-separated list via
   `config.gtdb_tax_paths`) if you want to skip the GTDB API/table download.
 
@@ -81,8 +106,11 @@ into `resources/mibig/`.
 **Compute:** the default path uses up to 4 CPUs per rule (`prokka`,
 `antismash`); optional gated rules declare their upstream thread requests
 (`antismash_v6` 4, `checkm` 16, `gtdbtk` 32). There are no explicit memory
-limits in the workflow — antiSMASH is by far the heaviest step. Allow several
-GB of disk for the downloaded resources plus the `data/` output tree.
+limits in the workflow — **antiSMASH is the heaviest step and can dominate
+memory** (prokka is much lighter); on a scheduler that enforces limits, give
+`antismash` several GB to tens of GB depending on genome/DB size or add a
+`[rules.resources] memory` declaration for it. Allow several GB of disk for
+the downloaded resources plus the `data/` output tree.
 
 **Tool delivery:** conda environments declared in `main.oxoflow`
 (`envs/antismash.yaml`, `envs/prokka.yaml`, `envs/bgc_analytics.yaml`) —
@@ -95,26 +123,169 @@ audit). Requires conda/mamba.
 
 ## Usage
 
+### Shipped fixture quickstart
+
 ```bash
-# 1. install oxo-flow (see Installation)
-# 2. prepare data: test/fixtures/raw/fasta/<genome_id>.fna + a sample table
-#    (see config/samples.csv; columns genome_id,source,organism,genus,species,strain)
-# 3. preview the plan
+oxo-flow validate main.oxoflow
 oxo-flow dry-run main.oxoflow
-# 4. run
-oxo-flow run main.oxoflow -j 8
-# 5. run a subset
+oxo-flow run main.oxoflow -j 4
+# run a subset
 oxo-flow run main.oxoflow -t antismash --samples first:1
 ```
 
-Configuration lives in the `[config]` section of `main.oxoflow`: point
-`raw_dir` and `samples_csv` at your data, and tune `antismash_db_path`
-(default `resources/antismash_db`), `antismash_taxon` (default `bacteria`),
-and the GTDB release settings (`gtdb_release`, `gtdb_offline`). antiSMASH
-requires network access on first run to download its databases unless a
-pre-staged database is supplied (`skip_antismash_db_setup` +
-`antismash_db_path`; see Offline or pre-staged mode above); MIBiG likewise
-accepts a pre-staged JSON directory via `mibig_staged_json`.
+The defaults use the tiny S1/S2 fixtures (`raw_dir = test/fixtures/raw`,
+`samples_csv = config/samples.csv`, `[[sample_groups]]` and `samples_list`
+both `["S1", "S2"]`).
+
+### Running on your own genomes
+
+1. Put one FASTA per genome at `{raw_dir}/fasta/<genome_id>.fna`
+   (`.fasta`/`.fa` accepted; keep exactly one extension per genome), or
+   `{raw_dir}/gbk/<genome_id>.gbk` when `input_type = "gbk"`.
+2. Write a sample table CSV (default `config/samples.csv`) with one row per
+   genome using the schema below. `genome_id` must match the FASTA/GBK stem
+   and the sample lists in `main.oxoflow`.
+3. Edit `main.oxoflow`:
+   - `[config]`: set `project` (names `data/processed/{project}/...`),
+     `raw_dir`, `samples_csv`, and keep `samples_list` in sync;
+   - `[[sample_groups]]` `samples`: this is the per-sample fan-out — set it
+     to your genome IDs:
+
+     ```toml
+     [[sample_groups]]
+     name = "genomes"
+     samples = ["genomeA", "genomeB"]
+     ```
+
+   - `[config] samples_list = ["genomeA", "genomeB"]` must contain the same
+     IDs (the gathered `expand_inputs` patterns reference it). The sample
+     table supplies metadata only and does not create the sample fan-out.
+4. Validate, preview and run:
+
+   ```bash
+   oxo-flow validate main.oxoflow
+   oxo-flow dry-run main.oxoflow
+   oxo-flow run main.oxoflow -j 4
+   ```
+
+   Scalar config keys can also be overridden on the command line, for
+   example
+   `oxo-flow run main.oxoflow project=my_project raw_dir=raw samples_csv=config/my_samples.csv -j 4`;
+   the sample lists still need editing in `main.oxoflow`.
+
+### Sample table schema
+
+CSV with header; the shipped `config/samples.csv` is a CSV (pandas accepts
+tab-separated too if you generate TSV, but keep the header names exact):
+
+```csv
+genome_id,source,organism,genus,species,strain,closest_placement_reference
+S1,custom,Streptomyces sp. PVA 94-07,Streptomyces,sp.,PVA 94-07,
+S2,custom,Streptomyces sp. P8-2B-3,Streptomyces,sp.,P8-2B-3,
+genomeA,custom,My organism,Mygenus,sp.,strain1,GB_GCA_000000000.1
+```
+
+| Column | Required | Meaning |
+|---|---|---|
+| `genome_id` | yes | Unique sample ID; must match the FASTA/GBK stem, `[[sample_groups]]` `samples`, and `samples_list`. |
+| `source` | yes | `custom` or `ncbi`; selects how `gtdb_prep.py` resolves taxonomy. |
+| `organism` | yes | Free-text organism name used in metadata/overviews. |
+| `genus` | yes | Genus name; used for GTDB genus-based taxonomy fallback. |
+| `species` | yes | Species epithet/string. |
+| `strain` | yes | Strain/isolate label (may be empty). |
+| `closest_placement_reference` | yes (column must exist; value may be empty) | GTDB/NCBI accession of a close reference used by the GTDB API to place taxonomy; empty falls through to `source`/`genus` lookup. A CSV without this column can fail in `gtdb_prep.py`. |
+
+### Configuration defaults and units
+
+`main.oxoflow` `[config]` keys can be overridden on the command line as
+`key=value` (or `--arg key=value`). TOML booleans are bare `true`/`false`;
+`gtdb_offline`, `gtdb_tax_paths`, version strings and `ncbi_genera` are
+quoted strings.
+
+| Key(s) | Default | Meaning / accepted values |
+|---|---|---|
+| `project` | `genomes` | Project name; outputs under `data/processed/{project}/`. |
+| `raw_dir` | `test/fixtures/raw` | Input root; genomes in `fasta/` (or `gbk/` for GBK input). |
+| `samples_csv` | `config/samples.csv` | Sample table path (schema above). |
+| `input_type` | `fna` | `fna` (FASTA input) or `gbk` (GenBank input under `raw_dir/gbk/`). |
+| `antismash_major` / `antismash_version` | `7` / `7.1.0` | antiSMASH branch (`6` or `7`) and version label used in paths; set e.g. `6` / `6.1.1` together. |
+| `antismash_db_path` / `skip_antismash_db_setup` | `resources/antismash_db` / `false` | Prepared antiSMASH DB directory; `true` skips the download/prepare rule and uses the pre-staged directory. |
+| `antismash_taxon` | `bacteria` | antiSMASH taxon mode (`BGCFLOW_ANTISMASH_MODE`). |
+| `gtdb_release` / `gtdb_release_major` / `gtdb_release_version` | `220.0` / `220` / `r220` | GTDB release identifiers (table URL and API release label). |
+| `gtdb_api_base` | `https://gtdb-api.ecogenomic.org` | GTDB API base URL. |
+| `gtdb_offline` | `"False"` | Quoted string; `true` (case-insensitive) avoids the API/table fallback and returns user-provided/empty taxonomy. |
+| `gtdb_tax_paths` | `"[]"` | Quoted, space-separated string of user taxonomy TSV paths (`user_genome`, `classification` columns), e.g. `"/data/tax_a.tsv /data/tax_b.tsv"`; not a TOML list. `"[]"` is the placeholder for none. |
+| `gtdb_table_url` | `""` | Optional override for the GTDB metadata fallback table URL; empty uses the release URL. |
+| `bgcflow_version`, `mibig_version` | `"1.1.2"`, `"3.1"` | Version labels written into metadata; MIBiG JSON release. |
+| `mibig_staged_json` | `""` | Pre-staged extracted `mibig_json_3.1/` directory; empty uses the upstream download/extract. |
+| `bgc_dataset` | `data/interim/bgcs/datasets.tsv` | Comparison dataset registry file. |
+| `samples_list` | `["S1", "S2"]` | TOML list; keep in sync with `[[sample_groups]]` `samples` and `genome_id` rows (see above). |
+| `run_seqfu`, `run_mash`, `run_fastani`, `run_checkm`, `run_gtdbtk`, `run_amrfinderplus`, `run_roary`, `run_eggnog`, `run_gecco`, `run_cblaster`, `run_arts`, `run_bigscape`, `run_bigslice`, `run_query_bigslice`, `run_automlst`, `run_deeptfactor`, `run_lsabgc`, `run_alleleome`, `run_ppanggolin`, `run_clinker`, `run_interproscan`, `run_mmseqs2`, `run_getphylo`, `run_diamond`, `run_mlst`, `run_refseq_masher`, `run_get_project_metadata` | `false` | Optional branch gates (all off by default, matching upstream). Enable with `run_mash=true` etc.; some chains have prerequisites (e.g. `run_alleleome`/`run_ppanggolin` need `run_roary`). |
+| `roary_allow_degenerate_fallback` | `false` | Allow the documented header-only fallback only for a zero-exit Roary run with the exact known `Got a sequence without letters` message (mini fixtures); real failures always fail. |
+| `project_source` / `ncbi_genera` | `custom` / `""` | `custom` or `ncbi` input source; comma/space-separated genera for NCBI download. |
+| `write_dependency_versions` | `false` | Write `metadata/dependency_versions.json`. |
+| `gecco_version` | `0.9.10` | GECCO version label passed to the gecco branch. |
+| `[defaults] threads` / rule resources | `4` on `prokka`/`antismash` | Default path threads; no memory limits are declared (see Requirements for antiSMASH memory guidance). |
+
+Branch enable example: `oxo-flow dry-run main.oxoflow run_mash=true` (then
+`oxo-flow run main.oxoflow run_mash=true`), or edit the `run_*` gate in
+`main.oxoflow` to `true`. GTDB offline example:
+`--arg gtdb_tax_paths="/data/my_tax.tsv" --arg gtdb_offline=true`.
+
+### Outputs
+
+Default main-path results (relative to the working directory, with
+`{project}` = `config.project` and `{version}` =
+`config.antismash_version`):
+
+```text
+data/processed/{project}/
+├── antismash/{version}/{sample}/          processed antiSMASH outputs (GBK/JSON/ZIP + region GBKs)
+├── tables/
+│   ├── df_gtdb_meta.csv                   GTDB taxonomic metadata per genome
+│   ├── df_regions_antismash_{version}.csv BGC region table
+│   ├── df_antismash_{version}_summary.csv per-genome BGC summary counts
+│   └── df_mibig_bgcs.csv                  MIBiG reference table
+├── log_changes/{version}/                 change/log files from comparison prep
+└── data_warehouse/tables/*.parquet        all project CSV tables converted and validated as parquet
+data/interim/bgcs/
+├── datasets.tsv                           comparison dataset registry (config.bgc_dataset)
+├── taxonomy/taxonomy_{project}_antismash_{version}.tsv
+├── {project}/{version}/                   per-region symlinks + input_list.txt
+└── {project}/{project}_antismash_{version}.csv   visualization mapping table
+resources/antismash_db/                    antiSMASH database (downloaded or pre-staged)
+resources/mibig/{json/,df_mibig_bgcs.csv}  MIBiG JSON source + table
+logs/                                      per-rule logs (logs/<stage>/<rule>/...)
+```
+
+**How to inspect results.** Open the parquet warehouse
+(`data/processed/{project}/data_warehouse/tables/*.parquet` — derived from the
+CSV tables in `data/processed/{project}/tables/`): start with
+`df_antismash_{version}_summary.csv` / `.parquet` (per-genome BGC counts),
+`df_regions_antismash_{version}.csv` (BGC regions), `df_gtdb_meta.csv`
+(taxonomy) and `df_mibig_bgcs.csv` (reference BGCs). Processed antiSMASH
+outputs are under `data/processed/{project}/antismash/{version}/{sample}/`;
+the comparison preparation inputs live under `data/interim/bgcs/{project}/`
+and the registry in `data/interim/bgcs/datasets.tsv`. Optional branches add
+their own CSV tables/result directories under `data/processed/{project}/`
+(any CSVs under `tables/` are included in the parquet warehouse when their
+producers are enabled) and write per-rule logs under `logs/`.
+
+### Troubleshooting
+
+| Symptom | Cause / fix |
+|---|---|
+| `no genome FASTA found` or `multiple genome FASTA files found` | Provide exactly one `<genome_id>.fna`/`.fasta`/`.fa` under `{raw_dir}/fasta/`; `genome_id` must match `[[sample_groups]]` and `samples_list`. For GBK input use `{raw_dir}/gbk/<genome_id>.gbk` with `input_type="gbk"`. |
+| Wrong number of samples in the plan / new genomes ignored | The sample table does not create the fan-out. Edit `[[sample_groups]]` `samples` and keep `[config] samples_list` and the sample table rows in sync. |
+| `gtdb_prep` fails with a missing `closest_placement_reference` error | Add the `closest_placement_reference` column to your sample CSV (it may be empty). |
+| GTDB API/table lookup fails or offline | The rule falls back to the `bac120_metadata_r{major}.tsv` table when the API fails; to stay fully offline supply user taxonomy TSVs via `gtdb_tax_paths="/path/a.tsv /path/b.tsv"` (`user_genome`, `classification` columns) and `gtdb_offline=true`. |
+| `antismash_db_setup` fails (download or prepare) | Network is required on first run; or pre-stage an already-prepared antiSMASH DB and pass `skip_antismash_db_setup=true antismash_db_path=/path/to/db`. Check `logs/antismash/antismash_db_setup.log`. |
+| MIBiG download fails | Use a pre-staged `mibig_json_3.1/` directory via `mibig_staged_json=/path/to/mibig_json_3.1`; see `logs/bigscape/get_mibig_table.log`. |
+| antiSMASH runs out of memory or is killed by the scheduler | No memory limit is declared in the workflow; antiSMASH dominates. Lower `-j`, request more memory for `antismash` in your scheduler/profile, or add `[rules.resources] memory` in `main.oxoflow`. |
+| An optional branch does not run | Check its `run_*` gate is true and its prerequisites are enabled (e.g. `run_alleleome`/`run_ppanggolin` need `run_roary`; large-DB branches need their databases/resources). `dry-run` lists skipped rules and reasons. |
+| Roary fails on the tiny synthetic fixture | Roary fails closed by default; only for the shipped degenerate fixture you may pass `roary_allow_degenerate_fallback=true` (it requires exit 0 + the exact known message). Real data uses the verbatim path. |
+| Conda solve/environment creation fails | Requires conda/mamba; environments are pinned in `envs/*.yaml` (default path uses `antismash`, `prokka`, `bgc_analytics`). Re-run after fixing network/solver issues. |
+| A rule failed and outputs are missing | Rules fail closed and stage outputs atomically; inspect the per-rule log under `logs/<stage>/<rule>/` or the engine log. Parquet conversion validates every table and fails on empty/corrupt output. |
 
 ## Source
 
@@ -176,7 +347,7 @@ attribution in [NOTICE.md](NOTICE.md).
 | mlst | `mlst` | mlst 2.19.0 | `when = config.run_mlst`; upstream has no rules.yaml gate — ported with a fresh gate; `mlst --csv` per genome (pubmlst schemes on demand) |
 | refseq_masher | `refseq_masher` | refseq-masher 0.1.2 | `when = config.run_refseq_masher`; upstream has no rules.yaml gate — ported with a fresh gate; `refseq_masher matches --top-n-results 10` (RefSeq sketch download on first run) |
 | get_project_metadata | `get_project_metadata` | python | `when = config.run_get_project_metadata`; upstream has no rules.yaml gate — ported with a fresh gate; scripts/get_project_metadata.py adapted port (same JSON: description/rule_used/sample_size/references/bgcflow_version; assembled from main.oxoflow gates + the verbatim config/rules_dict.yaml copy, no peppy) |
-| metabase_install / metabase_duckdb_plugin / build_warehouse | not ported | metabase/duckdb | metabase.smk + build-database.smk are not in the main Snakefile; upstream reaches them via its own entrypoint `workflow/Metabase` / `workflow/Database` (`snakemake --snakefile workflow/<Name>`) — no oxo-flow port of those entrypoints. There is no wrapper CLI: `workflow/bgcflow/bgcflow/cli.py` is a console-script stub and the advertised `bgcflow build report` is unimplemented; the warehouse branch additionally needs a live Metabase server + credentials. Upstream toolchain **live-verified** (see [Metabase live verification](#metabase-live-verification-bioinfo-wsx-2026-09-08)) |
+| metabase_install / metabase_duckdb_plugin / build_warehouse | not ported | metabase/duckdb | metabase.smk + build-database.smk are not in the main Snakefile; upstream reaches them via its own entrypoint `workflow/Metabase` / `workflow/Database` (`snakemake --snakefile workflow/<Name>`) — no oxo-flow port of those entrypoints. There is no wrapper CLI: `workflow/bgcflow/bgcflow/cli.py` is a console-script stub and the advertised `bgcflow build report` is unimplemented; the warehouse branch additionally needs a live Metabase server + credentials. Upstream toolchain notes are in [docs/verification.md](docs/verification.md). |
 | ncbi_genome_download / extract_ncbi_information (+ patric meta rules) | `ncbi_genome_download` | ncbi-genome-download | `when = config.project_source == 'ncbi'`; deviation: bulk genus download via `--genera` (upstream fetches per-accession with `-A`); extract_ncbi_information / download_patric_tables / extract_patric_meta meta rules not ported |
 | patric_genome_download + patric meta rules | not ported | patric | per-sample source=patric; download endpoint ftp.patricbrc.org is dead (PATRIC decommissioned 2023, merged into BV-BRC; verified 550/connection-refused 2026-08) |
 | copy_custom_genbank / genbank_to_fna + genbank_to_faa / extract_meta_genbank / genbank_to_gff / copy_converted_gbk / summarize_converted_gbk | `copy_custom_genbank` / `genbank_to_fna` | python | gbk-input path (`input_type = 'gbk'`); genbank_to_fna reads the raw gbk directly (upstream uses input-function branching to avoid the producer overlap); the faa/gff/meta/summary extras not ported |
@@ -196,7 +367,7 @@ The upstream v1.1.2 rule inventory has 171 unique non-`all` rule declarations
 across `workflow/Snakefile` and the 41 `workflow/rules/*.smk` files (including
 indented conditional rules). The complete sweep is tracked in
 `test/fixtures/upstream-v1.1.2-rules.txt` and checked against the 126-rule port
-manifest by `test/test_audit_2026_12_21.py`: 121 upstream rule names map
+manifest by `test/test_rule_sweep_and_docs.py`: 121 upstream rule names map
 directly to port rules, 50 are unported and listed below, and five port-only
 rules implement split branches/installers: `antismash_v6` and
 `antismash_db_setup_v6` are the v6 twins of upstream's conditional
@@ -220,93 +391,50 @@ with no ported counterpart in this repository.
 - **Report (workflow/rules/report.smk)**: `copy_readme`, `copy_template_notebook`, `copy_template_rnotebook`, `mkdocs_py_report`, `mkdocs_rpy_report` (report assembly and notebook-copy rules; upstream reaches them through a separate `workflow/Report` Snakemake entrypoint that includes `rules/report.smk`, not the main Snakefile; not ported; the advertised `bgcflow build report` CLI is an unimplemented stub)
 - **BGC selection (workflow/rules/bgc_selection.smk)**: `downstream_bgc_prep_selection` (upstream `workflow/BGC` peppy multi-project entrypoint rule; NOT ported — the port's main-path single-project BGC prep rule is the equivalent, using the same helper scripts and `datasets.tsv` registry; see the BGC-comparison header in `rules/branches.oxoflow`)
 - **Database (workflow/Database)**: `antismash_db_duckdb`, `antismash_json_extract`, `build_cdss_table`, `build_database`, `build_dna_sequences_table`, `build_regions_table`, `build_warehouse`, `get_dbt_template` (Database entrypoint extras; not reachable from the main Snakefile)
-- **Metabase (workflow/Metabase)**: `metabase_install`, `metabase_duckdb_plugin` (Metabase server/driver setup; separate workflow/Metabase entrypoint; upstream toolchain live-verified 2026-09-08)
+- **Metabase (workflow/Metabase)**: `metabase_install`, `metabase_duckdb_plugin` (Metabase server/driver setup; separate workflow/Metabase entrypoint; upstream toolchain notes in [docs/verification.md](docs/verification.md))
 
 ## Test
 
 ```bash
-bash test/run.sh
+# optional: prepared Python with the runtime test dependencies (same pins as CI)
+python3 -m venv .venv && . .venv/bin/activate
+python -m pip install pandas==2.2.3 pyarrow==17.0.0 biopython==1.84 \
+    alive_progress==3.1.5 requests==2.31.0 PyYAML==6.0.2
+BGC_TEST_PYTHON=python OXO=/path/to/oxo-flow bash test/run.sh
 ```
 
-Runs `validate` + `lint` + dry-runs (default and branch-flip plans), the
-offline/staged MIBiG regression, and `test/test_*.py`: executed rule-shell
-tests (stubbed external tools where needed) covering antiSMASH failures/reuse/zero-region basename behavior,
-parquet conversion and validation, install markers, MIBiG download rerun
-safety, downstream idempotence/exact sample selection/multi-record logs, GTDB
-concurrent fallback locking, Roary fail-closed fallback gating, mash/fastANI
-rerun safety, and env pin auditing. `python -m pip install pandas pyarrow
-biopython alive_progress requests PyYAML` is needed for the script-runtime
-tests; without them those tests skip and only the static/shell suite runs.
-Set `BGC_TEST_PYTHON=/path/to/python` to run them with a prepared interpreter
-(`OXO=/path/to/oxo-flow bash test/run.sh`). The suite is Python 3.8/3.9/3.10
-compatible (`test/test_audit_2026_12_21.py` uses `tomllib`/`tomli` when
+Runs `validate` + `lint` + dry-runs (default, offline/pre-staged, and
+branch-flip plans), the offline/staged MIBiG regression, and `test/test_*.py`:
+executed rule-shell tests (stubbed external tools where needed) covering
+antiSMASH failures/reuse/zero-region basename behavior, parquet conversion and
+validation, install markers, MIBiG download rerun safety, downstream
+idempotence/exact sample selection/multi-record logs, GTDB concurrent fallback
+locking, Roary fail-closed fallback gating, mash/fastANI rerun safety, and env
+pin auditing. Without the optional Python packages, script-runtime tests skip
+and only the static/shell suite runs. `test/test_rule_sweep_and_docs.py` needs
+`pandas` only for its 3 `csv_to_parquet` tests (parquet backend stubbed with
+JSON; real pandas CSV read), which skip when pandas is absent; its other 21
+tests run with the standard library + engine + stubs, including the complete
+upstream-v1.1.2 rule sweep/disclosure guard, the per-rule manifest description
+accuracy guard, the README sweep/NOT-ported/report-entrypoint and
+upstream-absence/counterpart accuracy guards, and their mutation self-checks.
+It drives the rendered `csv_to_parquet` rule shell on a `run_seqfu` branch
+table, the rendered `downstream_bgc_prep` rule shell with real
+`bgc_downstream_prep_selection.py` plus stub `Bio`/`alive_progress`/helper
+scripts, and stubbed `bgc_count`/`antismash_overview` failure-injection
+shells, alongside engine dry-run/plan dependency checks and README/metadata
+drift guards. `test/test_regression_fixes.py` covers the earlier executed
+rule-shell/script regression fixes. The suite is Python 3.8/3.9/3.10
+compatible (`test/test_rule_sweep_and_docs.py` uses `tomllib`/`tomli` when
 available and a built-in `[[rules]]` fallback parser on Python 3.8–3.10).
-`test/test_audit_2026_12_21.py` needs only `pandas` for its 3 `csv_to_parquet`
-tests (parquet backend stubbed with JSON; real pandas CSV read), which skip when
-pandas is absent; its other 21 tests run with the standard library + engine +
-stubs (no `Bio`/`alive_progress`/`pyarrow` needed), including the complete
-upstream-v1.1.2 rule-name sweep/disclosure guard, the per-rule manifest
-description accuracy guard, the README sweep/NOT-ported prose,
-report-entrypoint, and upstream-absence/counterpart accuracy guards, and
-their mutation self-checks:
-it drives the rendered
-`csv_to_parquet` rule shell on a `run_seqfu` branch table, the rendered
-`downstream_bgc_prep` rule shell with real `bgc_downstream_prep_selection.py`
-plus stub `Bio`/`alive_progress`/helper scripts, and stubbed
-`bgc_count`/`antismash_overview` failure-injection shells, alongside engine
-dry-run/plan dependency checks and README/metadata drift guards.
 
-## Live verification (bioinfo-wsx, oxo-flow 0.14.1, conda envs)
+## Verification notes
 
-| Stage | Scope | Status |
-|---|---|---|
-| default path | S1/S2 mini fixtures: gtdb_prep, prokka, antismash v7 (+db setup), format_gbk, overview/summary, mibig table | ✅ |
-| branches tier 1 | run_seqfu + run_mash + run_fastani + run_roary | ✅ (run_roary mini fallback requires `roary_allow_degenerate_fallback=true` — see below) |
-| branches tier 2 | run_checkm (+DB install) + run_amrfinderplus (+DB install, gather) | ✅ |
-
-Mini-fixture fallbacks (documented): roary fails closed by default; pass
-`--arg roary_allow_degenerate_fallback=true` on the tiny synthetic fixture to
-write a header-only `summary_statistics.txt` plus a provenance note. The
-fallback is only taken when roary exits 0, the current-run log contains the
-exact known `Got a sequence without letters` message, and the flag is true; any
-real failure or other message fails the rule and preserves stderr in the log.
-Real-data runs take the verbatim path.
-Resource-gated, not live-run here: gtdbtk (r220 database ~100GB), eggnog
-(20GB+), gecco/cblaster/arts/bigscape (large DBs or upstream result-layout
-dependencies), bigslice (models ~490MB + BiG-FAM bundle ~18GB),
-automlst (python 2.7 tool download), deeptfactor (git-cloned model bundle),
-lsabgc (lsaBGC-database download + lsaBGC v1.52 install), alleleome
-(Core-Alleleome pip install; needs roary), ppanggolin (env build +
-pangenome compute; needs roary for the genome_roary chain), clinker /
-interproscan / mmseqs2 / getphylo (BGC comparison branch: interproscan
-downloads the ~600MB 5.60-92.0 tarball from EBI; clinker/getphylo are pip
-tools with their own diamond/muscle/fasttree deps; mmseqs2 chains need
-sizeable BGC sets to produce meaningful clusters).
-
-## Metabase live verification (bioinfo-wsx, 2026-09-08)
-
-The metabase/warehouse chain stays **excluded** (it lives behind upstream's
-separate `workflow/Metabase` / `workflow/Database` Snakefile entrypoints, not
-the main Snakefile — no gate to mirror), but the upstream toolchain was
-verified end-to-end on bioinfo-wsx so the exclusion is evidence-based rather
-than assumed:
-
-| Step | Result |
-|---|---|
-| jar downloads (upstream wget URLs, pinned) | metabase v0.49.6 jar 363,516,778 B (md5 05f519d0…); duckdb driver 0.2.8 66,396,134 B — both from `downloads.metabase.com` / `MotherDuck-Open-Source` release URL as in `workflow/rules/metabase.smk` |
-| server boot | upstream env vars verbatim (java 17, `-Xms2g -Xmx8g`, `MB_SETUP_TOKEN`, plugin dir); `/api/health` 200; log: `Metabase v0.49.6 (5abf130)`, `Registered driver :duckdb` |
-| `/api/setup` | succeeded with upstream `setup_params` (site_name BGCFlow, admin@bgcflow.com); login verified via `/api/user/current` |
-| warehouse registration | engine=duckdb over a real `.duckdb` file → database id 2, initial sync complete, table metadata synced |
-| SQL + saved card | `POST /api/dataset` native query → completed (product counts); saved card query → same rows |
-
-Gotchas recorded for future work: (1) the duckdb driver's `details` key is
-**`database_file`**, not `db` — the wrong key raises a driver NPE
-(`Cannot invoke "java.lang.CharSequence.length()"`, confirmed in the
-plugin's `duckdb.clj` jdbc_spec); (2) the driver rejects bare `.parquet`
-files — the warehouse must be a real `.duckdb` database (upstream builds
-one via dbt); (3) H2 persistence (`metabase.db.mv.db`) keeps users across
-restarts, so a second `/api/setup` returns "can only be used to create the
-first user" — log in instead.
+The default path and selected optional branches were exercised end-to-end with
+conda environments, while large/resource-gated branches were not run locally.
+Details of the tested scope, mini-fixture fallbacks, resource-gated branches,
+and the excluded Metabase/warehouse toolchain notes are in
+[docs/verification.md](docs/verification.md).
 
 ## License
 

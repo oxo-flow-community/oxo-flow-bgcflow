@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Executed + static regression tests for the 2026-12-21 audit findings.
+"""Executed + static regression tests for rule-manifest, README and metadata contracts.
 
 - data warehouse ordering: every branch rule writing under the project
   processed directory is a depends_on of csv_to_parquet; a run_seqfu target
