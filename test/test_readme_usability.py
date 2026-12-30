@@ -15,7 +15,8 @@
 - Branch prerequisites are complete (run_lsabgc needs run_bigscape, along
   with alleleome/ppanggolin needing roary) and match the engine's pruning.
 - The troubleshooting claim about atomic outputs names the direct-write
-  exceptions (copy_mibig_table/extract_meta_prokka/prokka).
+  exceptions (copy_mibig_table/extract_meta_prokka/prokka) and the hardened
+  direct-writing PPanGGOLiN branch rules.
 - Config-table output paths and GTDB release descriptions match the rules,
   and the README distinguishes v0.38.0 validation/tests from the 0.14.1
   end-to-end verification record.
@@ -212,11 +213,34 @@ def atomic_claim_errors(readme):
         )
     for token in ("copy_mibig_table", "extract_meta_prokka", "prokka",
                   "bigscape", "interproscan", "prepare_aa_mmseqs2",
-                  "ppanggolin_genome", "lsabgc_ready"):
+                  "lsabgc_ready"):
         if token not in row:
             errors.append(
                 f"README atomic-output row must name direct-write rule {token}"
             )
+    pp_prefix = "The hardened PPanGGOLiN branch rules"
+    pp_sentence = ""
+    if pp_prefix in row:
+        pp_sentence = row.split(pp_prefix, 1)[1].split(".", 1)[0]
+    if not pp_sentence:
+        errors.append(
+            "README atomic-output row must document hardened PPanGGOLiN "
+            "direct-writing branch rules"
+        )
+    else:
+        for token in ("fail closed", "set -euo pipefail",
+                      "rule-scoped stale-output clearing", "trap cleanup",
+                      "output validation", "write directly to their declared paths",
+                      "without staging"):
+            if token not in pp_sentence:
+                errors.append(
+                    "README PPanGGOLiN atomic-output sentence missing: " + token
+                )
+        for claim in ("stage outputs atomically", "replace outputs atomically"):
+            if claim in pp_sentence:
+                errors.append(
+                    "README PPanGGOLiN sentence must not claim atomic staging"
+                )
     return errors
 
 
@@ -463,7 +487,7 @@ class FailureOutputClaimTests(unittest.TestCase):
         # strict shell (the honest-scoping facts behind the wording).
         for name in ("copy_mibig_table", "extract_meta_prokka", "prokka",
                      "bigscape", "interproscan", "prepare_aa_mmseqs2",
-                     "ppanggolin_genome", "lsabgc_ready"):
+                     "lsabgc_ready"):
             self.assertNotIn(
                 "set -euo pipefail", rules[name]["shell"], name)
         self.assertIn("cp ", rules["copy_mibig_table"]["shell"])
@@ -478,8 +502,29 @@ class FailureOutputClaimTests(unittest.TestCase):
         # Mutation: dropping the branch direct-writer list is caught.
         mutated = readme.replace(
             "`bigscape`, `interproscan`, `prepare_aa_mmseqs2`, "
-            "`ppanggolin_genome`, `lsabgc_ready`",
+            "`lsabgc_ready`",
             "`copy_mibig_table`",
+        )
+        self.assertNotEqual(mutated, readme)
+        self.assertTrue(atomic_claim_errors(mutated))
+        # Mutation: removing the PPanGGOLiN direct-write scoping sentence is
+        # caught.
+        pp_sentence = (
+            "The hardened PPanGGOLiN branch rules also fail closed "
+            "(`set -euo pipefail`, rule-scoped stale-output clearing, trap "
+            "cleanup, and output validation) but write directly to their "
+            "declared paths without staging. "
+        )
+        mutated = readme.replace(pp_sentence, "", 1)
+        self.assertNotEqual(mutated, readme)
+        self.assertTrue(atomic_claim_errors(mutated))
+        # Mutation: claiming PPanGGOLiN branches stage outputs atomically is
+        # caught.
+        mutated = readme.replace(
+            "The hardened PPanGGOLiN branch rules also fail closed",
+            "The hardened PPanGGOLiN branch rules stage outputs atomically "
+            "and fail closed",
+            1,
         )
         self.assertNotEqual(mutated, readme)
         self.assertTrue(atomic_claim_errors(mutated))

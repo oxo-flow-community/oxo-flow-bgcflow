@@ -295,7 +295,7 @@ producers are enabled) and write per-rule logs under `logs/`.
 | An optional branch does not run | Check its `run_*` gate is true and its prerequisites are enabled (`run_alleleome`/`run_ppanggolin` need `run_roary`; `run_lsabgc` needs `run_bigscape` for `lsabgc_ready`/`lsabgc_autoanalyze`; large-DB branches need their databases/resources). `dry-run` lists skipped rules and reasons. |
 | Roary fails on the tiny synthetic fixture | Roary fails closed by default; only for the shipped degenerate fixture you may pass `roary_allow_degenerate_fallback=true` (it requires exit 0 + the exact known message). Real data uses the verbatim path. |
 | Conda solve/environment creation fails | Requires conda/mamba; environments are pinned in `envs/*.yaml` (default path uses `antismash`, `prokka`, `bgc_analytics`). Re-run after fixing network/solver issues. |
-| A rule failed and outputs are missing | A failed rule exits non-zero. The hardened default-path and gather/convert rules fail closed (`set -euo pipefail` plus fail-closed output checks) and replace outputs atomically via staging/scratch (e.g. `format_gbk`, `antismash`, `copy_antismash`, `get_mibig_table`, and the strict gather/convert rules). Most gated branch rules are upstream-verbatim and write directly to their declared paths without staging, so a mid-run failure can leave partial outputs there (e.g. `bigscape`, `interproscan`, `prepare_aa_mmseqs2`, `ppanggolin_genome`, `lsabgc_ready`); the default-path direct writers `copy_mibig_table` (plain `cp`), `extract_meta_prokka`, and `prokka` (which passes `--force`) behave the same way. Inspect the per-rule log under `logs/<stage>/<rule>/` or the engine log; parquet conversion validates every table and fails on empty/corrupt output. |
+| A rule failed and outputs are missing | A failed rule exits non-zero. The hardened default-path and gather/convert rules fail closed (`set -euo pipefail` plus fail-closed output checks) and replace outputs atomically via staging/scratch (e.g. `format_gbk`, `antismash`, `copy_antismash`, `get_mibig_table`, and the strict gather/convert rules). The hardened PPanGGOLiN branch rules also fail closed (`set -euo pipefail`, rule-scoped stale-output clearing, trap cleanup, and output validation) but write directly to their declared paths without staging. Most other gated branch rules are upstream-verbatim and write directly to their declared paths without staging, so a mid-run failure can leave partial outputs there (e.g. `bigscape`, `interproscan`, `prepare_aa_mmseqs2`, `lsabgc_ready`); the default-path direct writers `copy_mibig_table` (plain `cp`), `extract_meta_prokka`, and `prokka` (which passes `--force`) behave the same way. Inspect the per-rule log under `logs/<stage>/<rule>/` or the engine log; parquet conversion validates every table and fails on empty/corrupt output. |
 
 ## Source
 
@@ -345,7 +345,7 @@ attribution in [NOTICE.md](NOTICE.md).
 | deeptfactor / deeptfactor_setup / deeptfactor_to_json / deeptfactor_summary | `deeptfactor` / `deeptfactor_setup` / `deeptfactor_to_json` / `deeptfactor_summary` | deeptfactor (bitbucket, ~23MB) | `when = config.run_deeptfactor`; setup git-clones the unpinned bitbucket repo (model bundle included — verified public 2026-08); env is upstream's python 3.6 + pytorch 1.10.2 pin |
 | install_lsabgc_db / lsabgc_prepare / lsabgc_ready / lsabgc_prepare_tax / lsabgc_autoanalyze | same names | lsaBGC 1.52 (env) | `when = config.run_lsabgc`; needs `run_bigscape` for `lsabgc_ready`/`lsabgc_autoanalyze`; standalone workflow/lsabgc entrypoint; lsaBGC software installed by install_lsabgc_db (upstream env post-deploy equivalent); lsabgc_ready consumes the port's bigscape output path (upstream layout differs); prepare run-blocks extracted to scripts/lsabgc_prepare{,_tax}.py |
 | prepare_alleleome / prepare_alleleome_fasta / alleleome | same names | Core-Alleleome 0.1.0 (env pip) | `when = config.run_alleleome`; needs run_roary (upstream chains alleleome off the pangenome); env is upstream's verbatim pin set (Core-Alleleome v0.1.0 pip-installed from GitHub in-env); scripts copied verbatim |
-| ppanggolin_bgc_prep + ppanggolin_BGC / ppanggolin_genome + 15 write/draw rules / ppanggolin_genome_roary + 15 write/draw rules | same names | PPanGGOLiN 1.2.105 | `when = config.run_ppanggolin`; both chains ported one-to-one (workflow/ppanggolin entrypoint incl. ppanggolin_roary.smk); genome_roary seeds clustering from roary (--clusters + --infer_singletons); ppanggolin_bgc_prep run-block extracted to scripts/ppanggolin_bgc_prep.py; env verbatim (ppanggolin 1.2.105, no post-deploy) |
+| ppanggolin_bgc_prep + ppanggolin_BGC / ppanggolin_genome + 15 write/draw rules / ppanggolin_genome_roary + 15 write/draw rules | same names | PPanGGOLiN 1.2.105 | `when = config.run_ppanggolin`; both chains ported one-to-one (workflow/ppanggolin entrypoint incl. ppanggolin_roary.smk); genome_roary seeds clustering from roary (--clusters + --infer_singletons) and passes only prokka `.gff` inputs selected by input position to the annotation list (upstream `input.gff`, not the roary directory, even for `.gff`-suffixed project names); ppanggolin_bgc_prep run-block extracted to scripts/ppanggolin_bgc_prep.py; strict shells clear rule-scoped stale outputs, clean declared outputs on failure, validate expected key files/tables, and accept absent spot/draw/MSA outputs only when scripts/ppanggolin_pangenome_counts.py confirms zero spots, zero drawable spots, or zero core families in the pangenome HDF5; env verbatim (ppanggolin 1.2.105, no post-deploy); gated branches are stub/fixture-executed (not live-cluster-run) by test/test_ppanggolin_branch.py |
 | antismash_colourmap / prep_clinker / clinker_gene_functions / clinker / clinker_extract | same names | clinker 0.0.28 | `when = config.run_clinker`; workflow/BGC comparison entrypoint (clinker.smk); input = downstream_bgc_prep symlink dir (upstream get_bgc_inputs lambda); prep_clinker.py / clinker_extract.py / get_antismash_gene_kind.py verbatim |
 | install_interproscan / prepare_aa_interproscan / interproscan | same names | InterProScan 5.60-92.0 | `when = config.run_interproscan`; workflow/BGC comparison entrypoint (interproscan.smk); install rule downloads the ~600MB EBI tarball + property setup + 2 self-tests (resource-gated, never run in tests); create_aa.py verbatim; appl TIGRFAM,PFAM |
 | prep_gbk_mmseqs2 / prepare_aa_mmseqs2 / minimap2 / mmseqs2_easy_cluster / mmseqs2 / mmseqs2_extract / mmseqs2_extract_cog / mmseqs2_annotate_cog / mmseq_all | same names | mmseqs2 + minimap2 + any2fasta | `when = config.run_mmseqs2`; workflow/BGC comparison entrypoint (mmseqs2.smk); mmseq_all has no env upstream (kept env-less); mmseqs2_extract.py needs networkx (added to bgc_analytics.yaml, unpinned upstream) |
@@ -409,7 +409,7 @@ with no ported counterpart in this repository.
 # optional: prepared Python with the runtime test dependencies (same pins as CI)
 python3 -m venv .venv && . .venv/bin/activate
 python -m pip install pandas==2.2.3 pyarrow==17.0.0 biopython==1.84 \
-    alive_progress==3.1.5 requests==2.31.0 PyYAML==6.0.2
+    alive_progress==3.1.5 requests==2.31.0 PyYAML==6.0.2 tables==3.10.1
 BGC_TEST_PYTHON=python OXO=/path/to/oxo-flow bash test/run.sh
 ```
 
@@ -419,8 +419,13 @@ executed rule-shell tests (stubbed external tools where needed) covering
 antiSMASH failures/reuse/zero-region basename behavior, parquet conversion and
 validation, install markers, MIBiG download rerun safety, downstream
 idempotence/exact sample selection/multi-record logs, GTDB concurrent fallback
-locking, Roary fail-closed fallback gating, mash/fastANI rerun safety, and env
-pin auditing. `test/test_readme_usability.py` guards the README contracts
+locking, Roary fail-closed fallback gating, mash/fastANI rerun safety,
+PPanGGOLiN gated-chain branch execution (all 34 rendered rule shells with
+deterministic stubs: failure injection, missing/empty/header checks,
+legitimate empty-result handling verified from pangenome HDF5 metadata,
+explicit roary GFF selection, rerun stale clearing, dynamic hardening
+mutations, and real helper-script fixtures when pandas/pytables are
+available), and env pin auditing. `test/test_readme_usability.py` guards the README contracts
 (Markdown table cell consistency across root docs with a mutation self-test,
 own-genome `project`/`copy_antismash` path alignment via engine dry-run,
 CSV-only sample-table guidance with an executed reader test, branch
@@ -446,9 +451,14 @@ available and a built-in `[[rules]]` fallback parser on Python 3.8–3.10).
 ## Verification notes
 
 The default path and selected optional branches were exercised end-to-end with
-conda environments, while large/resource-gated branches were not run locally.
-Details of the tested scope, mini-fixture fallbacks, resource-gated branches,
-and the excluded Metabase/warehouse toolchain notes are in
+conda environments, while large/resource-gated branches (including PPanGGOLiN)
+were not live-run locally. PPanGGOLiN branch logic and its helper scripts are
+covered by deterministic stub/fixture tests in `test/test_ppanggolin_branch.py`
+(including real HDF5 metadata fixtures for legitimate zero-spot, singleton-spot,
+and zero-core-family paths and their missing-output failures; real PPanGGOLiN
+compute remains to be live-verified). Details of the tested
+scope, mini-fixture fallbacks, resource-gated branches, and the excluded
+Metabase/warehouse toolchain notes are in
 [docs/verification.md](docs/verification.md).
 
 ## License
