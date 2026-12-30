@@ -26,10 +26,12 @@ automlst (python 2.7 tool download), deeptfactor (git-cloned model bundle),
 lsabgc (lsaBGC-database download + lsaBGC v1.52 install), alleleome
 (Core-Alleleome pip install; needs roary), ppanggolin (PPanGGOLiN 1.2.105
 environment build + real pangenome compute; needs roary for the genome_roary
-chain; the 34 gate-controlled rule shells and the three helper scripts are
+chain; the 34 gate-controlled rule shells and the four helper scripts are
 stub/fixture-executed by `test/test_ppanggolin_branch.py` — including
-fail-closed failure/missing/empty checks and rerun stale-output handling — but
-not live-cluster-run with the real PPanGGOLiN binary), clinker /
+fail-closed failure/missing/empty checks, legitimate zero-result paths verified
+from real HDF5 metadata fixtures via `scripts/ppanggolin_pangenome_counts.py`,
+explicit roary GFF selection, and rerun stale-output handling — but not
+live-cluster-run with the real PPanGGOLiN binary), clinker /
 interproscan / mmseqs2 / getphylo (BGC comparison branch: interproscan
 downloads the ~600MB 5.60-92.0 tarball from EBI; clinker/getphylo are pip
 tools with their own diamond/muscle/fasttree deps; mmseqs2 chains need

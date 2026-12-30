@@ -21,8 +21,12 @@ commands, and verify strict fail-closed behavior:
   never allow a later command to mask the failure;
 * missing, empty, and malformed outputs fail closed;
 * rerun/stale-output behavior clears only the rule's own declared outputs;
-* the three Python helper scripts are tested with real code and small
-  deterministic fixtures when pandas is available (CI pins pandas 2.2.3).
+* legitimate empty results verified from pangenome HDF5 metadata (zero
+  spots, no drawable spots, zero core families) succeed while the matching
+  missing-output failures still fail closed;
+* the four Python helper scripts are tested with real code and small
+  deterministic fixtures when their dependencies are available (CI pins
+  pandas 2.2.3 and pytables 3.10.1).
 
 The real PPanGGOLiN binary/conda environment is not installed here, so these
 are stub-executed branch tests (honest scope; see README/docs/verification.md)
@@ -51,6 +55,7 @@ from rule_harness import (  # noqa: E402
 from test_rule_sweep_and_docs import all_rules  # noqa: E402
 
 HAS_PANDAS = python_has_modules("pandas")
+HAS_TABLES = python_has_modules("tables")
 
 PROJECT = "genomes"
 ANTISMASH_VERSION = "7.1.0"
@@ -102,6 +107,7 @@ def main():
         "bgc_prep": "ppanggolin_bgc_prep.py",
         "prep_annotation": "prep_ppanggolin_from_roary.py",
         "prep_roary_clusters": "prep_roary_cluster_to_mmseqs2_format.py",
+        "pangenome_counts": "ppanggolin_pangenome_counts.py",
     }
     if script in fail_tokens or any(script == fail_names.get(t) for t in fail_tokens):
         sys.stderr.write("INJECTED PYTHON STUB FAILURE: " + script + "\\n")
@@ -148,6 +154,30 @@ def main():
             out.write_text("")
             return 0
         out.write_text("geneA\\tS1_1\\ngeneA\\tS1_2\\ngeneB\\tS2_1\\n")
+        return 0
+    if script == "ppanggolin_pangenome_counts.py":
+        if len(argv) < 3:
+            sys.stderr.write("counts stub: missing mode/pangenome\\n")
+            sys.exit(5)
+        mode, pangenome = argv[1], Path(argv[2])
+        if not pangenome.is_file():
+            sys.stderr.write("counts stub: missing pangenome: {}\\n".format(pangenome))
+            sys.exit(5)
+        counts = {
+            "spots": os.environ.get("STUB_SPOTS_COUNT", "2"),
+            "drawable-spots": os.environ.get("STUB_DRAWABLE_SPOTS_COUNT", "1"),
+            "core-families": os.environ.get("STUB_CORE_FAMILIES", "1"),
+        }
+        if mode not in counts:
+            sys.stderr.write("counts stub: unknown mode: {}\\n".format(mode))
+            sys.exit(5)
+        if "pangenome_counts" in empty_tokens:
+            print("")
+            return 0
+        if "pangenome_counts" in malformed_tokens:
+            print("not-a-number")
+            return 0
+        print(counts[mode])
         return 0
     sys.stderr.write("unknown python stub script: " + script + "\\n")
     sys.exit(4)
@@ -242,15 +272,26 @@ def main():
             sys.stderr.write("stub: annotate missing --output\\n")
             sys.exit(2)
         mkdir(out)
-        write_file(Path(out) / "pangenome.h5",
-                   "HDF5-STUB\\norganisms=S1,S2\\nstep=annotate\\n", "h5")
+        template = os.environ.get("STUB_H5_TEMPLATE")
+        if template:
+            if "h5" in omit:
+                return 0
+            target = Path(out) / "pangenome.h5"
+            if all_empty or "h5" in empty:
+                target.write_text("")
+            else:
+                target.write_bytes(Path(template).read_bytes())
+        else:
+            write_file(Path(out) / "pangenome.h5",
+                       "HDF5-STUB\\norganisms=S1,S2\\nstep=annotate\\n", "h5")
         return 0
 
     if sub in ("cluster", "graph", "partition", "rgp", "spot", "module"):
         pangenome = opt(args, "-p", "--pangenome")
         needs(pangenome, "pangenome")
-        with open(pangenome, "a", encoding="utf-8") as fh:
-            fh.write("step={}\\n".format(sub))
+        if not os.environ.get("STUB_H5_TEMPLATE"):
+            with open(pangenome, "a", encoding="utf-8") as fh:
+                fh.write("step={}\\n".format(sub))
         return 0
 
     if sub == "rarefaction":
@@ -284,13 +325,19 @@ def main():
         needs(pangenome, "pangenome")
         aln_dir = Path(out) / "msa_{}_{}".format(partition, source)
         mkdir(aln_dir, "core_msa_dir")
-        if "core_msa_dir" not in omit:
+        if "core_msa_dir" not in omit and "msa_aln" not in omit:
             write_file(aln_dir / "family_001.aln",
                        ">S1\\nMKTLL\\n>S2\\nMKTLL\\n", "msa_aln")
         if "--phylo" in args:
+            # With zero core families upstream still writes organism headers
+            # with empty sequences in the whole-genome alignment.
+            if "msa_aln" in omit:
+                phylo_content = ">S1\\n\\n>S2\\n\\n"
+            else:
+                phylo_content = ">S1\\nATGAAA\\n>S2\\nATGAAA\\n"
             write_file(
                 Path(out) / "{}_genome_alignment.aln".format(partition),
-                ">S1\\nATGAAA\\n>S2\\nATGAAA\\n",
+                phylo_content,
                 "phylo_aln",
             )
         return 0
@@ -529,8 +576,10 @@ def plan_items(**options):
     return {item["name"]: item for item in pp_plan(**options)["plan"]}
 
 
-def render_pp(name):
-    items = plan_items(run_ppanggolin=True, run_roary=True)
+def render_pp(name, **options):
+    opts = {"run_ppanggolin": True, "run_roary": True}
+    opts.update(options)
+    items = plan_items(**opts)
     if name not in items:
         raise AssertionError("rule not found in ppanggolin plan: " + name)
     return items[name]["command"]
@@ -566,7 +615,7 @@ def install_stubs(workdir):
     )
 
 
-def prepare_inputs(workdir, name):
+def prepare_inputs(workdir, name, project=PROJECT):
     workdir = Path(workdir)
     for sample in ("S1", "S2"):
         write_text(workdir / "data/interim/prokka" / sample / (sample + ".gff"),
@@ -575,7 +624,7 @@ def prepare_inputs(workdir, name):
     write_text(workdir / BGCS_DIR / "S2" / "S2.gbk", "LOCUS S2\n")
     write_text(workdir / BGC_DATASET,
                "S1\t{}/S1/S1.gbk\nS2\t{}/S2/S2.gbk\n".format(BGCS_DIR, BGCS_DIR))
-    write_text(workdir / "data/interim/roary" / PROJECT / "clustered_proteins",
+    write_text(workdir / "data/interim/roary" / project / "clustered_proteins",
                "geneA:S1_1\tS1_2\ngeneB:S2_1\n")
     if name in PPANG_GENOME_RULES[1:] + PPANG_ROARY_RULES[1:]:
         base = GENOME_DIR if name.startswith("ppanggolin_genome_") and not name.startswith(
@@ -732,8 +781,8 @@ class PpangolinStaticContractTests(unittest.TestCase):
                 'ppanggolin msa -f -p "{}/pangenome.h5" --phylo --output "{}/msa_phylo"'.format(GENOME_DIR, GENOME_DIR),
             ],
             "ppanggolin_genome_roary": [
-                'for gff in data/interim/roary/genomes data/interim/prokka/S1/S1.gff data/interim/prokka/S2/S2.gff; do',
-                '*.gff) gff_list="${gff_list:+$gff_list }$gff" ;;',
+                'set -- data/interim/roary/genomes data/interim/prokka/S1/S1.gff data/interim/prokka/S2/S2.gff',
+                'printf \'%s\\n\' "$*" > "$INPUT_GFF"',
                 'python scripts/prep_ppanggolin_from_roary.py "$INPUT_GFF" "$ORGANISM_ANNOTATION_LIST"',
                 'python scripts/prep_roary_cluster_to_mmseqs2_format.py data/interim/roary/genomes/clustered_proteins "$CLUSTERS_FILE"',
                 'ppanggolin cluster -p "{}/pangenome.h5" --identity 0.8 --coverage 0.8 --clusters "$CLUSTERS_FILE" --infer_singletons --cpu 1 --verbose 1'.format(ROARY_DIR),
@@ -787,6 +836,25 @@ class PpangolinStaticContractTests(unittest.TestCase):
         # bounds; ensure neither was silently changed.
         self.assertIn("--min 5 --max 30 --depth 10", render_pp("ppanggolin_genome"))
         self.assertIn("--min 5 --max 50 --depth 30", render_pp("ppanggolin_genome_roary"))
+
+    def test_empty_result_metadata_guards_and_explicit_roary_gff_selection(self):
+        helpers = {
+            "write_spots": "ppanggolin_pangenome_counts.py spots",
+            "draw_spots": "ppanggolin_pangenome_counts.py drawable-spots",
+        }
+        for prefix in ("ppanggolin_genome_", "ppanggolin_genome_roary_"):
+            for suffix, fragment in helpers.items():
+                self.assertIn(fragment, render_pp(prefix + suffix), prefix + suffix)
+        for name in ("ppanggolin_genome", "ppanggolin_genome_roary"):
+            cmd = render_pp(name)
+            self.assertIn("ppanggolin_pangenome_counts.py core-families", cmd, name)
+            self.assertIn('[ "$core_count" = "0" ]', cmd, name)
+        roary = render_pp("ppanggolin_genome_roary")
+        self.assertIn('set -- data/interim/roary/genomes ', roary)
+        self.assertIn('ROARY_INPUT="$1"', roary)
+        self.assertIn('shift\n', roary)
+        self.assertNotIn("case \"$gff\"", roary)
+        self.assertNotIn("*.gff)", roary)
 
 
 class PpangolinExecutedChainTests(unittest.TestCase):
@@ -1188,30 +1256,60 @@ class PpangolinFailureInjectionTests(unittest.TestCase):
                     self.assertEqual((Path(work) / base / "regions" / "keep.txt").read_text(),
                                      "KEEP\n")
 
-    def test_roary_gff_filter_regression_mutation_is_detected(self):
+    def test_roary_gff_selection_handles_gff_project_and_mutation_is_detected(self):
+        project = "genomes.gff"
+        # A dry-run with project=genomes.gff reports the (intentionally
+        # fixture-free) roary directory as a missing source, so derive the
+        # custom-project command by substituting the rendered project token.
+        default_cmd = render_pp("ppanggolin_genome_roary")
+        cmd = default_cmd.replace(PROJECT, project)
+        self.assertNotEqual(cmd, default_cmd)
+        self.assertIn("data/interim/roary/" + project, cmd)
+        tmp_rel = "data/interim/tmp/ppanggolin"
         with tempfile.TemporaryDirectory() as tmp:
-            work = make_workdir(Path(tmp) / "mut")
+            work = make_workdir(Path(tmp) / "real")
             install_stubs(work)
-            prepare_inputs(work, "ppanggolin_genome_roary")
-            cmd = render_pp("ppanggolin_genome_roary")
-            # Simulate the old port bug: feed the full {input} list (including
-            # the roary directory) to the helper.
-            buggy = cmd.replace(
-                'for gff in data/interim/roary/genomes data/interim/prokka/S1/S1.gff data/interim/prokka/S2/S2.gff; do',
-                'for gff in data/interim/roary/genomes data/interim/prokka/S1/S1.gff data/interim/prokka/S2/S2.gff; do\n  gff_list="${gff_list:+$gff_list }$gff"\n  continue',
-                1,
-            )
-            self.assertNotEqual(buggy, cmd)
-            proc = run_rule(work, buggy, env={
+            prepare_inputs(work, "ppanggolin_genome_roary", project=project)
+            proc = run_rule(work, cmd, env={
                 "STUB_CALLS": str(work / "calls.jsonl"),
                 "STUB_PY_CALLS": str(work / "pycalls.jsonl"),
             })
             self.assertEqual(proc.returncode, 0, proc.stderr)
-            anno = (Path(work) / TMP_DIR / "ORGANISM_ANNOTATION_LIST_roary.txt").read_text()
-            self.assertIn("genomes\tdata/interim/roary/genomes", anno)
-            # The real shell's filtered list does not contain the roary dir.
-            self.assertNotIn("genomes\tdata/interim/roary/genomes",
-                             (Path(work) / TMP_DIR / "prokka_gff_roary.txt").read_text())
+            tmp_path = Path(work) / tmp_rel / project
+            gff_list = (tmp_path / "prokka_gff_roary.txt").read_text().strip()
+            self.assertEqual(
+                gff_list,
+                "data/interim/prokka/S1/S1.gff data/interim/prokka/S2/S2.gff",
+            )
+            self.assertNotIn("data/interim/roary", gff_list)
+            anno = (tmp_path / "ORGANISM_ANNOTATION_LIST_roary.txt").read_text().splitlines()
+            self.assertEqual(anno, [
+                "S1\tdata/interim/prokka/S1/S1.gff",
+                "S2\tdata/interim/prokka/S2/S2.gff",
+            ])
+            self.assertFalse(any("data/interim/roary" in line for line in anno))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            work = make_workdir(Path(tmp) / "mut")
+            install_stubs(work)
+            prepare_inputs(work, "ppanggolin_genome_roary", project=project)
+            # Mutation: do not drop the explicit roary input before building
+            # the GFF list; the old suffix filter also leaked this path when
+            # the project name ended in .gff.
+            mutated = cmd.replace("shift\n", "true\n", 1)
+            self.assertNotEqual(mutated, cmd)
+            proc = run_rule(work, mutated, env={
+                "STUB_CALLS": str(work / "calls.jsonl"),
+                "STUB_PY_CALLS": str(work / "pycalls.jsonl"),
+            })
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            tmp_path = Path(work) / tmp_rel / project
+            gff_list = (tmp_path / "prokka_gff_roary.txt").read_text().strip()
+            self.assertIn("data/interim/roary/" + project, gff_list)
+            self.assertNotIn("\t", gff_list)
+            anno = (tmp_path / "ORGANISM_ANNOTATION_LIST_roary.txt").read_text().splitlines()
+            self.assertIn("genomes\tdata/interim/roary/" + project, anno)
+            self.assertEqual(len(anno), 3)
 
 
 class PpangolinMissingEmptyOutputTests(unittest.TestCase):
@@ -1280,7 +1378,11 @@ class PpangolinMissingEmptyOutputTests(unittest.TestCase):
             ("ppanggolin_BGC", "panrgp_stats"),
             ("ppanggolin_genome_write_regions", "regions"),
             ("ppanggolin_genome_write_stats", "stats_org"),
+            ("ppanggolin_genome_write_stats", "stats_dup"),
+            ("ppanggolin_genome_roary_write_stats", "stats_dup"),
             ("ppanggolin_genome_write_spots", "spots_summary"),
+            ("ppanggolin_genome_write_spots", "spots_table"),
+            ("ppanggolin_genome_roary_write_spots", "spots_table"),
             ("ppanggolin_genome_gexf", "gexf"),
             ("ppanggolin_genome_gene_pres_abs", "rtab"),
             ("ppanggolin_genome_gene_pres_abs", "csv"),
@@ -1291,6 +1393,8 @@ class PpangolinMissingEmptyOutputTests(unittest.TestCase):
             ("ppanggolin_genome_spot_modules", "modules_spots"),
             ("ppanggolin_genome_spot_modules", "modules_rgp"),
             ("ppanggolin_genome_projection", "projection_file"),
+            ("ppanggolin_genome", "phylo_aln"),
+            ("ppanggolin_genome_roary", "phylo_aln"),
         ]
         for name, token in header_cases:
             with self.subTest(rule=name, token=token), tempfile.TemporaryDirectory() as tmp:
@@ -1314,6 +1418,8 @@ class PpangolinMissingEmptyOutputTests(unittest.TestCase):
             ("ppanggolin_genome_projection", {"STUB_OMIT": "projection_dir"}),
             ("ppanggolin_genome_draw_spots", {"STUB_EMPTY_OUTPUT": "1"}),
             ("ppanggolin_genome_draw_spots", {"STUB_OMIT": "spot_html"}),
+            ("ppanggolin_genome_borders", {"STUB_OMIT": "borders_fasta"}),
+            ("ppanggolin_genome_roary_borders", {"STUB_OMIT": "borders_fasta"}),
             ("ppanggolin_genome_gexf", {"STUB_OMIT": "gexf"}),
         ):
             with self.subTest(rule=name, env=env), tempfile.TemporaryDirectory() as tmp:
@@ -1330,6 +1436,7 @@ class PpangolinMissingEmptyOutputTests(unittest.TestCase):
             {"STUB_OMIT": "rarefaction_params"},
             {"STUB_EMPTY": "rarefaction_html"},
             {"STUB_OMIT": "core_msa_dir"},
+            {"STUB_OMIT": "msa_aln"},
             {"STUB_EMPTY": "msa_aln"},
             {"STUB_OMIT": "phylo_aln"},
             {"STUB_EMPTY": "phylo_aln"},
@@ -1341,6 +1448,163 @@ class PpangolinMissingEmptyOutputTests(unittest.TestCase):
                 for rel in ("pangenome.h5", "rarefaction", "msa_core", "msa_phylo"):
                     self.assertFalse((out / rel).exists(), (env, rel))
                 self.assertEqual((out / "regions" / "keep.txt").read_text(), "KEEP\n")
+
+
+class PpangolinLegitimateEmptyOutputTests(unittest.TestCase):
+    def test_zero_spot_write_spots_succeeds_and_nonzero_missing_fails(self):
+        for name in ("ppanggolin_genome_write_spots",
+                     "ppanggolin_genome_roary_write_spots"):
+            with self.subTest(rule=name, case="zero-spots-success"), \
+                    tempfile.TemporaryDirectory() as tmp:
+                work, proc = run_pp_shell(tmp, name, env_extra={
+                    "STUB_OMIT": "spots_table,spots_summary",
+                    "STUB_SPOTS_COUNT": "0",
+                })
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                out = Path(work) / expand_outputs(name)[0]
+                self.assertTrue(out.is_dir())
+                self.assertFalse((out / "spots.tsv").exists())
+                self.assertFalse((out / "summarize_spots.tsv").exists())
+                self.assertFalse((out / "STALE_SENTINEL").exists())
+                calls = read_calls(work)
+                self.assertEqual([c["argv"][0] for c in calls], ["write"])
+                self.assertIn("--spots", calls[0]["argv"])
+
+            with self.subTest(rule=name, case="missing-with-nonzero-spots"), \
+                    tempfile.TemporaryDirectory() as tmp:
+                work, proc = run_pp_shell(tmp, name, env_extra={
+                    "STUB_OMIT": "spots_table,spots_summary",
+                    "STUB_SPOTS_COUNT": "2",
+                })
+                self.assertNotEqual(proc.returncode, 0, name)
+                self.assertFalse((Path(work) / expand_outputs(name)[0]).exists())
+                log = next(iter((Path(work) / "logs").rglob("*.log")), None)
+                self.assertIsNotNone(log)
+                self.assertIn("2 spots", log.read_text())
+
+            with self.subTest(rule=name, case="partial-spots-output"), \
+                    tempfile.TemporaryDirectory() as tmp:
+                work, proc = run_pp_shell(tmp, name, env_extra={
+                    "STUB_OMIT": "spots_table",
+                    "STUB_SPOTS_COUNT": "0",
+                })
+                self.assertNotEqual(proc.returncode, 0, name)
+                self.assertFalse((Path(work) / expand_outputs(name)[0]).exists())
+
+            with self.subTest(rule=name, case="counts-helper-fails"), \
+                    tempfile.TemporaryDirectory() as tmp:
+                work, proc = run_pp_shell(tmp, name, env_extra={
+                    "STUB_OMIT": "spots_table,spots_summary",
+                    "STUB_SPOTS_COUNT": "0",
+                    "STUB_PY_FAIL": "pangenome_counts",
+                })
+                self.assertNotEqual(proc.returncode, 0, name)
+                self.assertFalse((Path(work) / expand_outputs(name)[0]).exists())
+                log = next(iter((Path(work) / "logs").rglob("*.log")), None)
+                self.assertIsNotNone(log)
+                self.assertIn("INJECTED PYTHON STUB FAILURE", log.read_text())
+
+    def test_zero_or_singleton_drawable_spots_succeeds_and_missing_fails(self):
+        for name in ("ppanggolin_genome_draw_spots",
+                     "ppanggolin_genome_roary_draw_spots"):
+            for case, spot_count in (("zero-spots-success", "0"),
+                                     ("singleton-spots-success", "2")):
+                with self.subTest(rule=name, case=case), \
+                        tempfile.TemporaryDirectory() as tmp:
+                    work, proc = run_pp_shell(tmp, name, env_extra={
+                        "STUB_OMIT": "spot_html,spot_meta,spot_gexf",
+                        "STUB_SPOTS_COUNT": spot_count,
+                        "STUB_DRAWABLE_SPOTS_COUNT": "0",
+                    })
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    out = Path(work) / expand_outputs(name)[0]
+                    self.assertTrue(out.is_dir())
+                    self.assertEqual(list(out.glob("spot_*.html")), [])
+                    self.assertFalse((out / "STALE_SENTINEL").exists())
+                    calls = read_calls(work)
+                    self.assertEqual([c["argv"][0] for c in calls], ["draw"])
+                    self.assertIn("--spots", calls[0]["argv"])
+
+            with self.subTest(rule=name, case="missing-with-drawable-spots"), \
+                    tempfile.TemporaryDirectory() as tmp:
+                work, proc = run_pp_shell(tmp, name, env_extra={
+                    "STUB_OMIT": "spot_html,spot_meta,spot_gexf",
+                    "STUB_SPOTS_COUNT": "2",
+                    "STUB_DRAWABLE_SPOTS_COUNT": "1",
+                })
+                self.assertNotEqual(proc.returncode, 0, name)
+                self.assertFalse((Path(work) / expand_outputs(name)[0]).exists())
+                log = next(iter((Path(work) / "logs").rglob("*.log")), None)
+                self.assertIsNotNone(log)
+                self.assertIn("1 drawable spot", log.read_text())
+
+            with self.subTest(rule=name, case="counts-helper-fails"), \
+                    tempfile.TemporaryDirectory() as tmp:
+                work, proc = run_pp_shell(tmp, name, env_extra={
+                    "STUB_OMIT": "spot_html,spot_meta,spot_gexf",
+                    "STUB_DRAWABLE_SPOTS_COUNT": "0",
+                    "STUB_PY_FAIL": "pangenome_counts",
+                })
+                self.assertNotEqual(proc.returncode, 0, name)
+                self.assertFalse((Path(work) / expand_outputs(name)[0]).exists())
+                log = next(iter((Path(work) / "logs").rglob("*.log")), None)
+                self.assertIsNotNone(log)
+                self.assertIn("INJECTED PYTHON STUB FAILURE", log.read_text())
+
+    def test_zero_core_family_msa_succeeds_and_missing_core_fails(self):
+        for name, base in (("ppanggolin_genome", GENOME_DIR),
+                           ("ppanggolin_genome_roary", ROARY_DIR)):
+            with self.subTest(rule=name, case="zero-core-success"), \
+                    tempfile.TemporaryDirectory() as tmp:
+                work, proc = run_pp_shell(tmp, name, env_extra={
+                    "STUB_OMIT": "msa_aln",
+                    "STUB_CORE_FAMILIES": "0",
+                })
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                out = Path(work) / base
+                core_dir = out / "msa_core" / "msa_core_protein"
+                self.assertTrue(core_dir.is_dir())
+                self.assertEqual(list(core_dir.glob("*.aln")), [])
+                phylo = out / "msa_phylo" / "core_genome_alignment.aln"
+                self.assertTrue(phylo.is_file())
+                self.assertIn(">S1", phylo.read_text())
+                self.assertEqual(len(read_calls(work)), 10)
+                for rel in ("msa_core/STALE_SENTINEL", "msa_phylo/STALE_SENTINEL",
+                            "rarefaction/STALE_SENTINEL"):
+                    self.assertFalse((out / rel).exists(), (name, rel))
+                self.assertEqual((out / "regions" / "keep.txt").read_text(), "KEEP\n")
+                self.assertNotEqual((out / "pangenome.h5").read_text(), "STALE\n")
+
+            with self.subTest(rule=name, case="missing-with-core-families"), \
+                    tempfile.TemporaryDirectory() as tmp:
+                work, proc = run_pp_shell(tmp, name, env_extra={
+                    "STUB_OMIT": "msa_aln",
+                    "STUB_CORE_FAMILIES": "1",
+                })
+                self.assertNotEqual(proc.returncode, 0, name)
+                out = Path(work) / base
+                for rel in ("pangenome.h5", "rarefaction", "msa_core", "msa_phylo"):
+                    self.assertFalse((out / rel).exists(), (name, rel))
+                self.assertEqual((out / "regions" / "keep.txt").read_text(), "KEEP\n")
+                log = next(iter((Path(work) / "logs").rglob("*.log")), None)
+                self.assertIsNotNone(log)
+                self.assertIn("1 core families", log.read_text())
+
+            with self.subTest(rule=name, case="counts-helper-fails"), \
+                    tempfile.TemporaryDirectory() as tmp:
+                work, proc = run_pp_shell(tmp, name, env_extra={
+                    "STUB_OMIT": "msa_aln",
+                    "STUB_CORE_FAMILIES": "0",
+                    "STUB_PY_FAIL": "pangenome_counts",
+                })
+                self.assertNotEqual(proc.returncode, 0, name)
+                out = Path(work) / base
+                for rel in ("pangenome.h5", "rarefaction", "msa_core", "msa_phylo"):
+                    self.assertFalse((out / rel).exists(), (name, rel))
+                self.assertEqual((out / "regions" / "keep.txt").read_text(), "KEEP\n")
+                log = next(iter((Path(work) / "logs").rglob("*.log")), None)
+                self.assertIsNotNone(log)
+                self.assertIn("INJECTED PYTHON STUB FAILURE", log.read_text())
 
 
 class PpangolinDynamicMutationTests(unittest.TestCase):
@@ -1422,6 +1686,402 @@ class PpangolinDynamicMutationTests(unittest.TestCase):
             })
             self.assertEqual(proc.returncode, 0, proc.stderr)
 
+    def test_secondary_output_validation_mutations_are_detected(self):
+        cases = [
+            (
+                "ppanggolin_genome_write_stats",
+                {"STUB_BAD_HEADER": "stats_dup"},
+                "grep -q 'persistent_family' \"$OUT/mean_persistent_duplication.tsv\" || { echo \"ERROR: mean_persistent_duplication.tsv missing expected header\" >> \"$LOG\"; exit 1; }",
+            ),
+            (
+                "ppanggolin_genome_write_spots",
+                {"STUB_BAD_HEADER": "spots_table"},
+                "grep -q '^spot_id' \"$OUT/spots.tsv\" || { echo \"ERROR: spots.tsv missing expected header\" >> \"$LOG\"; exit 1; }",
+            ),
+            (
+                "ppanggolin_genome",
+                {"STUB_BAD_HEADER": "phylo_aln"},
+                "grep -q '^>' \"data/processed/genomes/ppanggolin/genome/msa_phylo/core_genome_alignment.aln\" || { echo \"ERROR: core_genome_alignment.aln contains no sequences\" >> \"$LOG\"; exit 1; }",
+            ),
+            (
+                "ppanggolin_genome_borders",
+                {"STUB_OMIT": "borders_fasta"},
+                "[ -f \"$OUT/border_protein_genes.fasta\" ] || { echo \"ERROR: ppanggolin write --borders produced no border_protein_genes.fasta\" >> \"$LOG\"; exit 1; }",
+            ),
+        ]
+        for name, env, line in cases:
+            with self.subTest(rule=name, case="original-fails"), \
+                    tempfile.TemporaryDirectory() as tmp:
+                _, proc = run_pp_shell(tmp, name, env_extra=env)
+                self.assertNotEqual(proc.returncode, 0, name)
+            with self.subTest(rule=name, case="mutated-check-passes"), \
+                    tempfile.TemporaryDirectory() as tmp:
+                work = make_workdir(Path(tmp) / "mutated")
+                install_stubs(work)
+                prepare_inputs(work, name)
+                cmd = render_pp(name)
+                self.assertIn(line, cmd, name)
+                mutated = cmd.replace(line + "\n", "", 1)
+                self.assertNotEqual(mutated, cmd, name)
+                run_env = {
+                    "STUB_CALLS": str(work / "calls.jsonl"),
+                    "STUB_PY_CALLS": str(work / "pycalls.jsonl"),
+                }
+                run_env.update(env)
+                proc = run_rule(work, mutated, env=run_env)
+                self.assertEqual(proc.returncode, 0, (name, proc.stderr))
+
+
+def write_pangenome_h5(path, organism_genes=(), families=(), rgps=(), spots=(),
+                       omit=()):
+    """Write a minimal PPanGGOLiN 1.2.105 HDF5 schema for helper tests.
+
+    The table paths and fields mirror the upstream writer/reader
+    (``/annotations/genes`` with nested ``gene.ID``/``gene.position``,
+    ``/geneFamilies``, ``/RGP`` and ``/spots``).
+    """
+    import tables
+
+    omit = set(omit)
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tables.open_file(str(path), "w") as h5:
+        if "annotations" not in omit:
+            annotations = h5.create_group("/", "annotations")
+            table = h5.create_table(
+                annotations,
+                "genes",
+                {
+                    "organism": tables.StringCol(64),
+                    "gene": {
+                        "ID": tables.StringCol(64),
+                        "position": tables.UInt32Col(),
+                    },
+                },
+            )
+            row = table.row
+            for organism, gene, position in organism_genes:
+                row["organism"] = organism.encode("utf-8")
+                row["gene/ID"] = gene.encode("utf-8")
+                row["gene/position"] = position
+                row.append()
+            table.flush()
+        if "geneFamilies" not in omit:
+            table = h5.create_table(
+                "/", "geneFamilies",
+                {"geneFam": tables.StringCol(64), "gene": tables.StringCol(64)})
+            row = table.row
+            for family, gene in families:
+                row["geneFam"] = family.encode("utf-8")
+                row["gene"] = gene.encode("utf-8")
+                row.append()
+            table.flush()
+        if "RGP" not in omit:
+            table = h5.create_table(
+                "/", "RGP",
+                {"RGP": tables.StringCol(64), "gene": tables.StringCol(64)})
+            row = table.row
+            for rgp, gene in rgps:
+                row["RGP"] = rgp.encode("utf-8")
+                row["gene"] = gene.encode("utf-8")
+                row.append()
+            table.flush()
+        if "spots" not in omit:
+            table = h5.create_table(
+                "/", "spots",
+                {"spot": tables.UInt32Col(), "RGP": tables.StringCol(64)})
+            row = table.row
+            for spot, rgp in spots:
+                row["spot"] = spot
+                row["RGP"] = rgp.encode("utf-8")
+                row.append()
+            table.flush()
+
+
+@unittest.skipUnless(HAS_TABLES, "requires pytables in BGC_TEST_PYTHON")
+class PpangolinPangenomeCountsHelperTests(unittest.TestCase):
+    def run_helper(self, mode, pangenome):
+        return subprocess.run(
+            [
+                python_bin(),
+                str(REPO / "scripts" / "ppanggolin_pangenome_counts.py"),
+                mode,
+                str(pangenome),
+            ],
+            cwd=str(REPO),
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+
+    def prepare_real_helper_workdir(self, tmp, name):
+        work = make_workdir(Path(tmp) / name)
+        write_executable(
+            work / "bin" / "ppanggolin",
+            PPANGGOLIN_STUB.replace("@@PYTHON@@", python_bin()))
+        install_python_wrapper(work, python=python_bin())
+        prepare_inputs(work, name)
+        return work
+
+    def test_helper_counts_spots_and_drawable_spots_from_real_hdf5(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            zero = Path(tmp) / "zero.h5"
+            write_pangenome_h5(
+                zero,
+                [("S1", "g1", 0), ("S2", "g2", 0)],
+                [],
+                [],
+                [],
+            )
+            for mode in ("spots", "drawable-spots"):
+                proc = self.run_helper(mode, zero)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual(proc.stdout.strip(), "0", mode)
+
+            fixture = Path(tmp) / "spots.h5"
+            genes = [
+                ("S1", "g1", 0), ("S1", "g2", 1), ("S1", "g3", 2),
+                ("S1", "g4", 0), ("S1", "g5", 1), ("S1", "g6", 2),
+                ("S2", "g7", 0), ("S2", "g8", 1), ("S2", "g9", 2),
+                ("S2", "g10", 0), ("S2", "g11", 1), ("S2", "g12", 2),
+                ("S2", "g13", 0),
+                ("S2", "g14", 0), ("S2", "g15", 1),
+                ("S2", "g16", 0), ("S2", "g17", 1),
+            ]
+            families = [
+                ("F1", "g1"), ("F2", "g2"), ("F3", "g3"),
+                ("F1", "g4"), ("F2", "g5"), ("F3", "g6"),
+                ("F1", "g7"), ("F2", "g8"), ("F3", "g9"),
+                ("F1", "g10"), ("F3", "g11"), ("F2", "g12"),
+                ("F1", "g13"),
+                ("F1", "g14"), ("F2", "g15"),
+                ("F2", "g16"), ("F1", "g17"),
+            ]
+            rgps = [
+                # spot 1: r1 and out-of-row-order r2 have the same
+                # position-ordered synteny (F1, F2, F3) -> not drawable.
+                ("r1", "g1"), ("r1", "g2"), ("r1", "g3"),
+                ("r2", "g6"), ("r2", "g4"), ("r2", "g5"),
+                # spot 2: r3 and r4 have distinct syntenies -> drawable.
+                ("r3", "g7"), ("r3", "g8"), ("r3", "g9"),
+                ("r4", "g10"), ("r4", "g11"), ("r4", "g12"),
+                # spot 3: singleton RGP -> not drawable.
+                ("r5", "g13"),
+                # spot 4: r6 and reversed r7 have the same synteny.
+                ("r6", "g14"), ("r6", "g15"),
+                ("r7", "g16"), ("r7", "g17"),
+            ]
+            spots = [
+                (1, "r1"), (1, "r2"),
+                (2, "r3"), (2, "r4"),
+                (3, "r5"),
+                (4, "r6"), (4, "r7"),
+            ]
+            write_pangenome_h5(fixture, genes, families, rgps, spots)
+            proc = self.run_helper("spots", fixture)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(proc.stdout.strip(), "4")
+            proc = self.run_helper("drawable-spots", fixture)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(proc.stdout.strip(), "1")
+
+    def test_helper_counts_core_families_from_real_hdf5(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            core = Path(tmp) / "core.h5"
+            genes = [
+                ("S1", "g1", 0), ("S1", "g2", 1),
+                ("S1", "g3", 2), ("S1", "g4", 3),
+                ("S2", "g5", 0), ("S2", "g6", 1),
+                ("S2", "g7", 2), ("S2", "g8", 3),
+            ]
+            families = [
+                ("F_CORE", "g1"),
+                ("F_DUP", "g2"), ("F_DUP", "g3"),
+                ("F_PARTIAL", "g4"),
+                ("F_CORE", "g5"),
+                ("F_DUP", "g6"), ("F_DUP", "g7"),
+                ("F_OTHER", "g8"),
+            ]
+            write_pangenome_h5(core, genes, families, [], [])
+            proc = self.run_helper("core-families", core)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            # The rule command does not pass --single_copy, so duplicated
+            # families present in every organism are still core MSAs.
+            self.assertEqual(proc.stdout.strip(), "2")
+
+            no_core = Path(tmp) / "no_core.h5"
+            write_pangenome_h5(
+                no_core,
+                [("S1", "g1", 0), ("S2", "g2", 0)],
+                [("F_S1", "g1"), ("F_S2", "g2")],
+                [],
+                [],
+            )
+            proc = self.run_helper("core-families", no_core)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(proc.stdout.strip(), "0")
+
+    def test_helper_fails_closed_on_missing_tables_or_corrupt_hdf5(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            corrupt = Path(tmp) / "corrupt.h5"
+            corrupt.write_text("not an HDF5 file\n")
+            for mode in ("spots", "drawable-spots", "core-families"):
+                proc = self.run_helper(mode, corrupt)
+                self.assertNotEqual(proc.returncode, 0, mode)
+                self.assertIn("ERROR:", proc.stderr, mode)
+
+            no_spots = Path(tmp) / "no_spots.h5"
+            write_pangenome_h5(no_spots, [("S1", "g1", 0)], [("F1", "g1")],
+                               [], [], omit=("spots",))
+            for mode in ("spots", "drawable-spots"):
+                proc = self.run_helper(mode, no_spots)
+                self.assertNotEqual(proc.returncode, 0, mode)
+                self.assertIn("ERROR:", proc.stderr, mode)
+
+            no_families = Path(tmp) / "no_families.h5"
+            write_pangenome_h5(no_families, [("S1", "g1", 0)], [],
+                               [], [], omit=("geneFamilies",))
+            proc = self.run_helper("core-families", no_families)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("ERROR:", proc.stderr)
+
+            no_annotations = Path(tmp) / "no_annotations.h5"
+            write_pangenome_h5(no_annotations, [], [], [], [],
+                               omit=("annotations",))
+            proc = self.run_helper("core-families", no_annotations)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("ERROR:", proc.stderr)
+
+    def test_real_helper_zero_and_nonzero_spots_through_rendered_write_spots(self):
+        for name, base in (
+            ("ppanggolin_genome_write_spots", GENOME_DIR),
+            ("ppanggolin_genome_roary_write_spots", ROARY_DIR),
+        ):
+            with self.subTest(rule=name, case="zero-spots"), \
+                    tempfile.TemporaryDirectory() as tmp:
+                work = self.prepare_real_helper_workdir(tmp, name)
+                write_pangenome_h5(
+                    Path(work) / base / "pangenome.h5",
+                    [("S1", "g1", 0)], [], [], [])
+                proc = run_rule(work, render_pp(name), env={
+                    "STUB_CALLS": str(work / "calls.jsonl"),
+                    "STUB_OMIT": "spots_table,spots_summary",
+                })
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                out = Path(work) / expand_outputs(name)[0]
+                self.assertFalse((out / "spots.tsv").exists())
+                self.assertFalse((out / "summarize_spots.tsv").exists())
+
+            with self.subTest(rule=name, case="missing-nonzero-spots"), \
+                    tempfile.TemporaryDirectory() as tmp:
+                work = self.prepare_real_helper_workdir(tmp, name)
+                write_pangenome_h5(
+                    Path(work) / base / "pangenome.h5",
+                    [("S1", "g1", 0)], [], [], [(1, "r1")])
+                proc = run_rule(work, render_pp(name), env={
+                    "STUB_CALLS": str(work / "calls.jsonl"),
+                    "STUB_OMIT": "spots_table,spots_summary",
+                })
+                self.assertNotEqual(proc.returncode, 0, name)
+                self.assertFalse((Path(work) / expand_outputs(name)[0]).exists())
+
+    def test_real_helper_singleton_and_drawable_spots_through_rendered_draw_spots(self):
+        for name, base in (
+            ("ppanggolin_genome_draw_spots", GENOME_DIR),
+            ("ppanggolin_genome_roary_draw_spots", ROARY_DIR),
+        ):
+            with self.subTest(rule=name, case="singleton-spots"), \
+                    tempfile.TemporaryDirectory() as tmp:
+                work = self.prepare_real_helper_workdir(tmp, name)
+                write_pangenome_h5(
+                    Path(work) / base / "pangenome.h5",
+                    [("S1", "g1", 0)],
+                    [("F1", "g1")],
+                    [("r1", "g1")],
+                    [(1, "r1")])
+                proc = run_rule(work, render_pp(name), env={
+                    "STUB_CALLS": str(work / "calls.jsonl"),
+                    "STUB_OMIT": "spot_html,spot_meta,spot_gexf",
+                })
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                out = Path(work) / expand_outputs(name)[0]
+                self.assertTrue(out.is_dir())
+                self.assertEqual(list(out.glob("spot_*.html")), [])
+
+            with self.subTest(rule=name, case="missing-drawable-spots"), \
+                    tempfile.TemporaryDirectory() as tmp:
+                work = self.prepare_real_helper_workdir(tmp, name)
+                write_pangenome_h5(
+                    Path(work) / base / "pangenome.h5",
+                    [
+                        ("S1", "g1", 0), ("S1", "g2", 1),
+                        ("S2", "g3", 0), ("S2", "g4", 1),
+                    ],
+                    [
+                        ("F1", "g1"), ("F2", "g2"),
+                        ("F1", "g3"), ("F3", "g4"),
+                    ],
+                    [
+                        ("r1", "g1"), ("r1", "g2"),
+                        ("r2", "g3"), ("r2", "g4"),
+                    ],
+                    [(1, "r1"), (1, "r2")])
+                proc = run_rule(work, render_pp(name), env={
+                    "STUB_CALLS": str(work / "calls.jsonl"),
+                    "STUB_OMIT": "spot_html,spot_meta,spot_gexf",
+                })
+                self.assertNotEqual(proc.returncode, 0, name)
+                self.assertFalse((Path(work) / expand_outputs(name)[0]).exists())
+
+    def test_real_helper_zero_core_msa_through_rendered_genome_and_roary(self):
+        for name, base in (
+            ("ppanggolin_genome", GENOME_DIR),
+            ("ppanggolin_genome_roary", ROARY_DIR),
+        ):
+            with self.subTest(rule=name, case="zero-core"), \
+                    tempfile.TemporaryDirectory() as tmp:
+                work = self.prepare_real_helper_workdir(tmp, name)
+                template = Path(work) / "template.h5"
+                write_pangenome_h5(
+                    template,
+                    [("S1", "g1", 0), ("S2", "g2", 0)],
+                    [("F_S1", "g1"), ("F_S2", "g2")],
+                    [], [])
+                proc = run_rule(work, render_pp(name), env={
+                    "STUB_CALLS": str(work / "calls.jsonl"),
+                    "STUB_OMIT": "msa_aln",
+                    "STUB_H5_TEMPLATE": str(template),
+                })
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                out = Path(work) / base
+                core_dir = out / "msa_core" / "msa_core_protein"
+                self.assertTrue(core_dir.is_dir())
+                self.assertEqual(list(core_dir.glob("*.aln")), [])
+                phylo = out / "msa_phylo" / "core_genome_alignment.aln"
+                self.assertTrue(phylo.is_file())
+                self.assertIn(">S1", phylo.read_text())
+
+            with self.subTest(rule=name, case="missing-nonzero-core"), \
+                    tempfile.TemporaryDirectory() as tmp:
+                work = self.prepare_real_helper_workdir(tmp, name)
+                template = Path(work) / "template.h5"
+                write_pangenome_h5(
+                    template,
+                    [("S1", "g1", 0), ("S2", "g2", 0)],
+                    [("F_CORE", "g1"), ("F_CORE", "g2")],
+                    [], [])
+                proc = run_rule(work, render_pp(name), env={
+                    "STUB_CALLS": str(work / "calls.jsonl"),
+                    "STUB_OMIT": "msa_aln",
+                    "STUB_H5_TEMPLATE": str(template),
+                })
+                self.assertNotEqual(proc.returncode, 0, name)
+                out = Path(work) / base
+                for rel in ("pangenome.h5", "rarefaction", "msa_core", "msa_phylo"):
+                    self.assertFalse((out / rel).exists(), (name, rel))
+                log = next(iter((Path(work) / "logs").rglob("*.log")), None)
+                self.assertIsNotNone(log)
+                self.assertIn("1 core families", log.read_text())
 
 @unittest.skipUnless(HAS_PANDAS, "requires pandas in BGC_TEST_PYTHON")
 class PpangolinHelperScriptTests(unittest.TestCase):

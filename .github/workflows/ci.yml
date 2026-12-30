@@ -20,7 +20,8 @@ jobs:
         run: |
           python -m pip install --disable-pip-version-check \
             pandas==2.2.3 pyarrow==17.0.0 biopython==1.84 \
-            alive_progress==3.1.5 requests==2.31.0 PyYAML==6.0.2
+            alive_progress==3.1.5 requests==2.31.0 PyYAML==6.0.2 \
+            tables==3.10.1
 
       - name: Install oxo-flow v0.38.0 (versioned asset + SHA-256)
         run: |

@@ -1476,7 +1476,10 @@ for f in "data/processed/{config.project}/ppanggolin/genome/msa_core"/msa_core_p
   grep -q '^>' "$f" || { echo "ERROR: core MSA alignment missing sequence header: $f" >> "$LOG"; exit 1; }
   found=1
 done
-[ "$found" -eq 1 ] || { echo "ERROR: ppanggolin msa core produced no alignment files" >> "$LOG"; exit 1; }
+if [ "$found" -eq 0 ]; then
+  core_count="$(python scripts/ppanggolin_pangenome_counts.py core-families "data/processed/{config.project}/ppanggolin/genome/pangenome.h5" 2>> "$LOG")" || { echo "ERROR: could not verify zero-core-family pangenome metadata" >> "$LOG"; exit 1; }
+  [ "$core_count" = "0" ] || { echo "ERROR: ppanggolin msa core produced no alignment files for $core_count core families" >> "$LOG"; exit 1; }
+fi
 ppanggolin msa -f -p "data/processed/{config.project}/ppanggolin/genome/pangenome.h5" --phylo --output "data/processed/{config.project}/ppanggolin/genome/msa_phylo" 2>> "$LOG"
 [ -d "data/processed/{config.project}/ppanggolin/genome/msa_phylo/msa_core_protein" ] || { echo "ERROR: ppanggolin msa phylo produced no msa_core_protein directory" >> "$LOG"; exit 1; }
 [ -s "data/processed/{config.project}/ppanggolin/genome/msa_phylo/core_genome_alignment.aln" ] || { echo "ERROR: ppanggolin msa phylo produced no core_genome_alignment.aln" >> "$LOG"; exit 1; }
@@ -1562,11 +1565,17 @@ trap 'rc=$?; if [ "$rc" -ne 0 ]; then rm -rf -- "$OUT"; fi' EXIT
 rm -rf -- "$OUT"
 [ -s "data/processed/{config.project}/ppanggolin/genome/pangenome.h5" ] || { echo "ERROR: missing or empty pangenome input: data/processed/{config.project}/ppanggolin/genome/pangenome.h5" >> "$LOG"; exit 1; }
 ppanggolin write -f -p data/processed/{config.project}/ppanggolin/genome/pangenome.h5 --spots --output "$OUT" 2>> "$LOG"
-for f in spots.tsv summarize_spots.tsv; do
-  [ -s "$OUT/$f" ] || { echo "ERROR: ppanggolin write --spots produced no $f" >> "$LOG"; exit 1; }
-done
-grep -q '^spot_id' "$OUT/spots.tsv" || { echo "ERROR: spots.tsv missing expected header" >> "$LOG"; exit 1; }
-grep -q '^spot' "$OUT/summarize_spots.tsv" || { echo "ERROR: summarize_spots.tsv missing expected header" >> "$LOG"; exit 1; }"""
+[ -d "$OUT" ] || { echo "ERROR: ppanggolin write --spots produced no output directory" >> "$LOG"; exit 1; }
+if [ ! -e "$OUT/spots.tsv" ] && [ ! -e "$OUT/summarize_spots.tsv" ]; then
+  spot_count="$(python scripts/ppanggolin_pangenome_counts.py spots "data/processed/{config.project}/ppanggolin/genome/pangenome.h5" 2>> "$LOG")" || { echo "ERROR: could not verify zero-spot pangenome metadata" >> "$LOG"; exit 1; }
+  [ "$spot_count" = "0" ] || { echo "ERROR: ppanggolin write --spots produced no spots.tsv/summarize_spots.tsv for a pangenome with $spot_count spots" >> "$LOG"; exit 1; }
+else
+  for f in spots.tsv summarize_spots.tsv; do
+    [ -s "$OUT/$f" ] || { echo "ERROR: ppanggolin write --spots produced no $f" >> "$LOG"; exit 1; }
+  done
+  grep -q '^spot_id' "$OUT/spots.tsv" || { echo "ERROR: spots.tsv missing expected header" >> "$LOG"; exit 1; }
+  grep -q '^spot' "$OUT/summarize_spots.tsv" || { echo "ERROR: summarize_spots.tsv missing expected header" >> "$LOG"; exit 1; }
+fi"""
 [rules.environment]
 conda = "envs/ppanggolin.yaml"
 
@@ -1666,13 +1675,17 @@ trap 'rc=$?; if [ "$rc" -ne 0 ]; then rm -rf -- "$OUT"; fi' EXIT
 rm -rf -- "$OUT"
 [ -s "data/processed/{config.project}/ppanggolin/genome/pangenome.h5" ] || { echo "ERROR: missing or empty pangenome input: data/processed/{config.project}/ppanggolin/genome/pangenome.h5" >> "$LOG"; exit 1; }
 ppanggolin draw -f -p data/processed/{config.project}/ppanggolin/genome/pangenome.h5 --spots all --output "$OUT" 2>> "$LOG"
+[ -d "$OUT" ] || { echo "ERROR: ppanggolin draw --spots produced no output directory" >> "$LOG"; exit 1; }
 found=0
 for f in "$OUT"/spot_*.html; do
   [ -e "$f" ] || continue
   [ -s "$f" ] || { echo "ERROR: empty spot figure: $f" >> "$LOG"; exit 1; }
   found=1
 done
-[ "$found" -eq 1 ] || { echo "ERROR: ppanggolin draw --spots produced no spot_*.html" >> "$LOG"; exit 1; }"""
+if [ "$found" -eq 0 ]; then
+  drawable_count="$(python scripts/ppanggolin_pangenome_counts.py drawable-spots "data/processed/{config.project}/ppanggolin/genome/pangenome.h5" 2>> "$LOG")" || { echo "ERROR: could not verify drawable-spot pangenome metadata" >> "$LOG"; exit 1; }
+  [ "$drawable_count" = "0" ] || { echo "ERROR: ppanggolin draw --spots produced no spot_*.html for $drawable_count drawable spot(s)" >> "$LOG"; exit 1; }
+fi"""
 [rules.environment]
 conda = "envs/ppanggolin.yaml"
 
@@ -1938,14 +1951,14 @@ mkdir -p "$OUTDIR"
 INPUT_GFF="data/interim/tmp/ppanggolin/{config.project}/prokka_gff_roary.txt"
 ORGANISM_ANNOTATION_LIST="data/interim/tmp/ppanggolin/{config.project}/ORGANISM_ANNOTATION_LIST_roary.txt"
 CLUSTERS_FILE="data/interim/tmp/ppanggolin/{config.project}/CLUSTERS_FILE.txt"
-gff_list=""
-for gff in {input}; do
-  case "$gff" in
-    *.gff) gff_list="${gff_list:+$gff_list }$gff" ;;
-  esac
-done
-[ -n "$gff_list" ] || { echo "ERROR: no prokka GFF inputs found for ppanggolin_genome_roary" >> "$LOG"; exit 1; }
-printf '%s\n' "$gff_list" > "$INPUT_GFF"
+# {input} expands to the explicit roary input first, followed by the expanded
+# prokka GFF inputs; select the GFF list by input position, not by suffix.
+set -- {input}
+ROARY_INPUT="$1"
+[ "$ROARY_INPUT" = "data/interim/roary/{config.project}" ] || { echo "ERROR: unexpected first input for ppanggolin_genome_roary: $ROARY_INPUT" >> "$LOG"; exit 1; }
+shift
+[ "$#" -gt 0 ] || { echo "ERROR: no prokka GFF inputs found for ppanggolin_genome_roary" >> "$LOG"; exit 1; }
+printf '%s\\n' "$*" > "$INPUT_GFF"
 echo "Preparing input data for ppanggolin..." >> "$LOG"
 python scripts/prep_ppanggolin_from_roary.py "$INPUT_GFF" "$ORGANISM_ANNOTATION_LIST" 2>> "$LOG"
 [ -s "$ORGANISM_ANNOTATION_LIST" ] || { echo "ERROR: prep_ppanggolin_from_roary.py produced no annotation list" >> "$LOG"; exit 1; }
@@ -1984,7 +1997,10 @@ for f in "data/processed/{config.project}/ppanggolin/genome_roary/msa_core"/msa_
   grep -q '^>' "$f" || { echo "ERROR: core MSA alignment missing sequence header: $f" >> "$LOG"; exit 1; }
   found=1
 done
-[ "$found" -eq 1 ] || { echo "ERROR: ppanggolin msa core produced no alignment files" >> "$LOG"; exit 1; }
+if [ "$found" -eq 0 ]; then
+  core_count="$(python scripts/ppanggolin_pangenome_counts.py core-families "data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5" 2>> "$LOG")" || { echo "ERROR: could not verify zero-core-family pangenome metadata" >> "$LOG"; exit 1; }
+  [ "$core_count" = "0" ] || { echo "ERROR: ppanggolin msa core produced no alignment files for $core_count core families" >> "$LOG"; exit 1; }
+fi
 ppanggolin msa -f -p "data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5" --phylo --output "data/processed/{config.project}/ppanggolin/genome_roary/msa_phylo" 2>> "$LOG"
 [ -d "data/processed/{config.project}/ppanggolin/genome_roary/msa_phylo/msa_core_protein" ] || { echo "ERROR: ppanggolin msa phylo produced no msa_core_protein directory" >> "$LOG"; exit 1; }
 [ -s "data/processed/{config.project}/ppanggolin/genome_roary/msa_phylo/core_genome_alignment.aln" ] || { echo "ERROR: ppanggolin msa phylo produced no core_genome_alignment.aln" >> "$LOG"; exit 1; }
@@ -2070,11 +2086,17 @@ trap 'rc=$?; if [ "$rc" -ne 0 ]; then rm -rf -- "$OUT"; fi' EXIT
 rm -rf -- "$OUT"
 [ -s "data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5" ] || { echo "ERROR: missing or empty pangenome input: data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5" >> "$LOG"; exit 1; }
 ppanggolin write -f -p data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5 --spots --output "$OUT" 2>> "$LOG"
-for f in spots.tsv summarize_spots.tsv; do
-  [ -s "$OUT/$f" ] || { echo "ERROR: ppanggolin write --spots produced no $f" >> "$LOG"; exit 1; }
-done
-grep -q '^spot_id' "$OUT/spots.tsv" || { echo "ERROR: spots.tsv missing expected header" >> "$LOG"; exit 1; }
-grep -q '^spot' "$OUT/summarize_spots.tsv" || { echo "ERROR: summarize_spots.tsv missing expected header" >> "$LOG"; exit 1; }"""
+[ -d "$OUT" ] || { echo "ERROR: ppanggolin write --spots produced no output directory" >> "$LOG"; exit 1; }
+if [ ! -e "$OUT/spots.tsv" ] && [ ! -e "$OUT/summarize_spots.tsv" ]; then
+  spot_count="$(python scripts/ppanggolin_pangenome_counts.py spots "data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5" 2>> "$LOG")" || { echo "ERROR: could not verify zero-spot pangenome metadata" >> "$LOG"; exit 1; }
+  [ "$spot_count" = "0" ] || { echo "ERROR: ppanggolin write --spots produced no spots.tsv/summarize_spots.tsv for a pangenome with $spot_count spots" >> "$LOG"; exit 1; }
+else
+  for f in spots.tsv summarize_spots.tsv; do
+    [ -s "$OUT/$f" ] || { echo "ERROR: ppanggolin write --spots produced no $f" >> "$LOG"; exit 1; }
+  done
+  grep -q '^spot_id' "$OUT/spots.tsv" || { echo "ERROR: spots.tsv missing expected header" >> "$LOG"; exit 1; }
+  grep -q '^spot' "$OUT/summarize_spots.tsv" || { echo "ERROR: summarize_spots.tsv missing expected header" >> "$LOG"; exit 1; }
+fi"""
 [rules.environment]
 conda = "envs/ppanggolin.yaml"
 
@@ -2174,13 +2196,17 @@ trap 'rc=$?; if [ "$rc" -ne 0 ]; then rm -rf -- "$OUT"; fi' EXIT
 rm -rf -- "$OUT"
 [ -s "data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5" ] || { echo "ERROR: missing or empty pangenome input: data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5" >> "$LOG"; exit 1; }
 ppanggolin draw -f -p data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5 --spots all --output "$OUT" 2>> "$LOG"
+[ -d "$OUT" ] || { echo "ERROR: ppanggolin draw --spots produced no output directory" >> "$LOG"; exit 1; }
 found=0
 for f in "$OUT"/spot_*.html; do
   [ -e "$f" ] || continue
   [ -s "$f" ] || { echo "ERROR: empty spot figure: $f" >> "$LOG"; exit 1; }
   found=1
 done
-[ "$found" -eq 1 ] || { echo "ERROR: ppanggolin draw --spots produced no spot_*.html" >> "$LOG"; exit 1; }"""
+if [ "$found" -eq 0 ]; then
+  drawable_count="$(python scripts/ppanggolin_pangenome_counts.py drawable-spots "data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5" 2>> "$LOG")" || { echo "ERROR: could not verify drawable-spot pangenome metadata" >> "$LOG"; exit 1; }
+  [ "$drawable_count" = "0" ] || { echo "ERROR: ppanggolin draw --spots produced no spot_*.html for $drawable_count drawable spot(s)" >> "$LOG"; exit 1; }
+fi"""
 [rules.environment]
 conda = "envs/ppanggolin.yaml"
 
