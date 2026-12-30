@@ -212,7 +212,7 @@ def atomic_claim_errors(readme):
         )
     for token in ("copy_mibig_table", "extract_meta_prokka", "prokka",
                   "bigscape", "interproscan", "prepare_aa_mmseqs2",
-                  "ppanggolin_genome", "lsabgc_ready"):
+                  "lsabgc_ready"):
         if token not in row:
             errors.append(
                 f"README atomic-output row must name direct-write rule {token}"
@@ -463,7 +463,7 @@ class FailureOutputClaimTests(unittest.TestCase):
         # strict shell (the honest-scoping facts behind the wording).
         for name in ("copy_mibig_table", "extract_meta_prokka", "prokka",
                      "bigscape", "interproscan", "prepare_aa_mmseqs2",
-                     "ppanggolin_genome", "lsabgc_ready"):
+                     "lsabgc_ready"):
             self.assertNotIn(
                 "set -euo pipefail", rules[name]["shell"], name)
         self.assertIn("cp ", rules["copy_mibig_table"]["shell"])
@@ -478,7 +478,7 @@ class FailureOutputClaimTests(unittest.TestCase):
         # Mutation: dropping the branch direct-writer list is caught.
         mutated = readme.replace(
             "`bigscape`, `interproscan`, `prepare_aa_mmseqs2`, "
-            "`ppanggolin_genome`, `lsabgc_ready`",
+            "`lsabgc_ready`",
             "`copy_mibig_table`",
         )
         self.assertNotEqual(mutated, readme)

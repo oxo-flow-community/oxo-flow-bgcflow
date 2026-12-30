@@ -1375,9 +1375,17 @@ output = ["data/interim/ppanggolin/BGC/dataset/{config.project}_{config.antismas
 log = "logs/ppanggolin/ppanggolin_bgc_prep-{config.project}.log"
 tags = ["bgc", "ppanggolin"]
 shell = """
-mkdir -p logs/ppanggolin 2>> {log}
-python scripts/ppanggolin_bgc_prep.py {input[0]} {output[0]} 2>> {log}
-"""
+set -euo pipefail
+LOG="logs/ppanggolin/ppanggolin_bgc_prep-{config.project}.log"
+OUT="data/interim/ppanggolin/BGC/dataset/{config.project}_{config.antismash_version}.tsv"
+mkdir -p "$(dirname "$LOG")" "$(dirname "$OUT")"
+: >> "$LOG"
+trap 'rc=$?; if [ "$rc" -ne 0 ]; then rm -f -- "$OUT"; fi' EXIT
+rm -f -- "$OUT"
+[ -d "data/interim/bgcs/{config.project}/{config.antismash_version}" ] || { echo "ERROR: antismash BGC input directory missing: data/interim/bgcs/{config.project}/{config.antismash_version}" >> "$LOG"; exit 1; }
+python scripts/ppanggolin_bgc_prep.py "data/interim/bgcs/{config.project}/{config.antismash_version}" "$OUT" 2>> "$LOG"
+[ -s "$OUT" ] || { echo "ERROR: ppanggolin_bgc_prep.py produced no dataset table" >> "$LOG"; exit 1; }
+awk -F '\t' 'NF != 2 { bad=1 } END { exit (NR == 0 || bad) ? 1 : 0 }' "$OUT" || { echo "ERROR: ppanggolin BGC dataset table is malformed (expected 2 tab-separated columns per row)" >> "$LOG"; exit 1; }"""
 [rules.environment]
 conda = "envs/bgc_analytics.yaml"
 
@@ -1390,9 +1398,19 @@ output = ["data/ppanggolin/BGC/{config.project}_{config.antismash_version}"]
 log = "logs/ppanggolin/ppanggolin/ppanggolin_{config.project}_{config.antismash_version}.log"
 tags = ["bgc", "ppanggolin"]
 shell = """
-mkdir -p logs/ppanggolin/ppanggolin 2>> {log}
-ppanggolin panrgp --anno {input} --cpu {threads} --output {output[0]} 2>> {log}
-"""
+set -euo pipefail
+LOG="logs/ppanggolin/ppanggolin/ppanggolin_{config.project}_{config.antismash_version}.log"
+OUT="data/ppanggolin/BGC/{config.project}_{config.antismash_version}"
+mkdir -p "$(dirname "$LOG")"
+: >> "$LOG"
+trap 'rc=$?; if [ "$rc" -ne 0 ]; then rm -rf -- "$OUT"; fi' EXIT
+rm -rf -- "$OUT"
+mkdir -p "$(dirname "$OUT")"
+[ -s "data/interim/ppanggolin/BGC/dataset/{config.project}_{config.antismash_version}.tsv" ] || { echo "ERROR: missing or empty ppanggolin BGC dataset table: data/interim/ppanggolin/BGC/dataset/{config.project}_{config.antismash_version}.tsv" >> "$LOG"; exit 1; }
+ppanggolin panrgp --anno "data/interim/ppanggolin/BGC/dataset/{config.project}_{config.antismash_version}.tsv" --cpu {threads} --output "$OUT" 2>> "$LOG"
+[ -s "$OUT/pangenome.h5" ] || { echo "ERROR: ppanggolin panrgp produced no pangenome.h5" >> "$LOG"; exit 1; }
+[ -s "$OUT/organisms_statistics.tsv" ] || { echo "ERROR: ppanggolin panrgp produced no organisms_statistics.tsv" >> "$LOG"; exit 1; }
+grep -q '^organism' "$OUT/organisms_statistics.tsv" || { echo "ERROR: organisms_statistics.tsv missing expected header" >> "$LOG"; exit 1; }"""
 [rules.environment]
 conda = "envs/ppanggolin.yaml"
 
@@ -1412,31 +1430,58 @@ output = [
 log = "logs/ppanggolin/genome/ppanggolin_{config.project}.log"
 tags = ["pangenome", "ppanggolin"]
 shell = """
-mkdir -p logs/ppanggolin/genome data/interim/tmp/ppanggolin/{config.project} 2>> {log}
+set -euo pipefail
+LOG="logs/ppanggolin/genome/ppanggolin_{config.project}.log"
+OUTDIR="data/processed/{config.project}/ppanggolin/genome"
+mkdir -p "$(dirname "$LOG")" "data/interim/tmp/ppanggolin/{config.project}"
+: >> "$LOG"
+trap 'rc=$?; if [ "$rc" -ne 0 ]; then rm -rf -- "data/processed/{config.project}/ppanggolin/genome/pangenome.h5" "data/processed/{config.project}/ppanggolin/genome/rarefaction" "data/processed/{config.project}/ppanggolin/genome/msa_core" "data/processed/{config.project}/ppanggolin/genome/msa_phylo"; fi' EXIT
+rm -rf -- "data/processed/{config.project}/ppanggolin/genome/pangenome.h5" "data/processed/{config.project}/ppanggolin/genome/rarefaction" "data/processed/{config.project}/ppanggolin/genome/msa_core" "data/processed/{config.project}/ppanggolin/genome/msa_phylo"
+mkdir -p "$OUTDIR"
 INPUT_GFF="data/interim/tmp/ppanggolin/{config.project}/prokka_gff.txt"
 ORGANISM_ANNOTATION_LIST="data/interim/tmp/ppanggolin/{config.project}/ORGANISM_ANNOTATION_LIST.txt"
-echo '{input}' > $INPUT_GFF
-echo "Preparing input data for ppanggolin..." >> {log}
-python scripts/prep_ppanggolin_from_roary.py "$INPUT_GFF" "$ORGANISM_ANNOTATION_LIST" 2>> {log}
-echo "##### 1. Running ppanggolin annotate... #####" >> {log}
-ppanggolin annotate --anno $ORGANISM_ANNOTATION_LIST --output data/processed/{config.project}/ppanggolin/genome --cpu {threads} --force --verbose 1 2>> {log}
-echo "##### 2. Building gene families with ppanggolin cluster... #####" >> {log}
-ppanggolin cluster -p {output[0]} --identity 0.8 --coverage 0.8 --cpu {threads} --verbose 1 2>> {log}
-echo "##### 3. Building pangenome graph with ppanggolin graph... #####" >> {log}
-ppanggolin graph -p {output[0]} --cpu {threads} --verbose 1 2>> {log}
-echo "##### 3. Partitioning graph with ppanggolin partition... #####" >> {log}
-ppanggolin partition -p {output[0]} --cpu {threads} --verbose 1 2>> {log}
-echo "#### 4. Predicting region of genome plasticity with ppanggolin rgp... ####" >> {log}
-ppanggolin rgp -p {output[0]} --cpu {threads} --verbose 1 2>> {log}
-echo "#### 5. Finding spots of insertion with ppanggolin spot... ####" >> {log}
-ppanggolin spot -p {output[0]} --cpu {threads} --verbose 1 2>> {log}
-echo "#### 6. Finding conserved modules with ppanggolin module... ####" >> {log}
-ppanggolin module -p {output[0]} --cpu {threads} --verbose 1 2>> {log}
-echo "#### 7. Calculating rarefaction curves with ppanggolin rarefaction... ####" >> {log}
-ppanggolin rarefaction -f --min 5 --max 30 --depth 10 -p {output[0]} --cpu {threads} --output {output[1]} 2>> {log}
-echo "#### 8. Building trees using ppanggolin msa... ####" >> {log}
-ppanggolin msa -f -p {output[0]} --partition core --output {output[2]} 2>> {log}
-ppanggolin msa -f -p {output[0]} --phylo --output {output[3]} 2>> {log}
+echo '{input}' > "$INPUT_GFF"
+echo "Preparing input data for ppanggolin..." >> "$LOG"
+python scripts/prep_ppanggolin_from_roary.py "$INPUT_GFF" "$ORGANISM_ANNOTATION_LIST" 2>> "$LOG"
+[ -s "$ORGANISM_ANNOTATION_LIST" ] || { echo "ERROR: prep_ppanggolin_from_roary.py produced no annotation list" >> "$LOG"; exit 1; }
+echo "##### 1. Running ppanggolin annotate... #####" >> "$LOG"
+ppanggolin annotate --anno "$ORGANISM_ANNOTATION_LIST" --output "$OUTDIR" --cpu {threads} --force --verbose 1 2>> "$LOG"
+[ -s "data/processed/{config.project}/ppanggolin/genome/pangenome.h5" ] || { echo "ERROR: ppanggolin annotate produced no pangenome.h5" >> "$LOG"; exit 1; }
+echo "##### 2. Building gene families with ppanggolin cluster... #####" >> "$LOG"
+ppanggolin cluster -p "data/processed/{config.project}/ppanggolin/genome/pangenome.h5" --identity 0.8 --coverage 0.8 --cpu {threads} --verbose 1 2>> "$LOG"
+echo "##### 3. Building pangenome graph with ppanggolin graph... #####" >> "$LOG"
+ppanggolin graph -p "data/processed/{config.project}/ppanggolin/genome/pangenome.h5" --cpu {threads} --verbose 1 2>> "$LOG"
+echo "##### 3. Partitioning graph with ppanggolin partition... #####" >> "$LOG"
+ppanggolin partition -p "data/processed/{config.project}/ppanggolin/genome/pangenome.h5" --cpu {threads} --verbose 1 2>> "$LOG"
+echo "#### 4. Predicting region of genome plasticity with ppanggolin rgp... ####" >> "$LOG"
+ppanggolin rgp -p "data/processed/{config.project}/ppanggolin/genome/pangenome.h5" --cpu {threads} --verbose 1 2>> "$LOG"
+echo "#### 5. Finding spots of insertion with ppanggolin spot... ####" >> "$LOG"
+ppanggolin spot -p "data/processed/{config.project}/ppanggolin/genome/pangenome.h5" --cpu {threads} --verbose 1 2>> "$LOG"
+echo "#### 6. Finding conserved modules with ppanggolin module... ####" >> "$LOG"
+ppanggolin module -p "data/processed/{config.project}/ppanggolin/genome/pangenome.h5" --cpu {threads} --verbose 1 2>> "$LOG"
+echo "#### 7. Calculating rarefaction curves with ppanggolin rarefaction... ####" >> "$LOG"
+ppanggolin rarefaction -f --min 5 --max 30 --depth 10 -p "data/processed/{config.project}/ppanggolin/genome/pangenome.h5" --cpu {threads} --output "data/processed/{config.project}/ppanggolin/genome/rarefaction" 2>> "$LOG"
+for f in rarefaction.csv rarefaction_parameters.csv rarefaction_curve.html; do
+  [ -s "data/processed/{config.project}/ppanggolin/genome/rarefaction/$f" ] || { echo "ERROR: ppanggolin rarefaction produced no $f" >> "$LOG"; exit 1; }
+done
+grep -q '^nb_org,persistent,shell' "data/processed/{config.project}/ppanggolin/genome/rarefaction/rarefaction.csv" || { echo "ERROR: rarefaction.csv missing expected header" >> "$LOG"; exit 1; }
+grep -q '^partition,kappa,gamma' "data/processed/{config.project}/ppanggolin/genome/rarefaction/rarefaction_parameters.csv" || { echo "ERROR: rarefaction_parameters.csv missing expected header" >> "$LOG"; exit 1; }
+echo "#### 8. Building trees using ppanggolin msa... ####" >> "$LOG"
+ppanggolin msa -f -p "data/processed/{config.project}/ppanggolin/genome/pangenome.h5" --partition core --output "data/processed/{config.project}/ppanggolin/genome/msa_core" 2>> "$LOG"
+[ -d "data/processed/{config.project}/ppanggolin/genome/msa_core/msa_core_protein" ] || { echo "ERROR: ppanggolin msa core produced no msa_core_protein directory" >> "$LOG"; exit 1; }
+found=0
+for f in "data/processed/{config.project}/ppanggolin/genome/msa_core"/msa_core_protein/*.aln; do
+  [ -e "$f" ] || continue
+  [ -s "$f" ] || { echo "ERROR: empty core MSA alignment: $f" >> "$LOG"; exit 1; }
+  grep -q '^>' "$f" || { echo "ERROR: core MSA alignment missing sequence header: $f" >> "$LOG"; exit 1; }
+  found=1
+done
+[ "$found" -eq 1 ] || { echo "ERROR: ppanggolin msa core produced no alignment files" >> "$LOG"; exit 1; }
+ppanggolin msa -f -p "data/processed/{config.project}/ppanggolin/genome/pangenome.h5" --phylo --output "data/processed/{config.project}/ppanggolin/genome/msa_phylo" 2>> "$LOG"
+[ -d "data/processed/{config.project}/ppanggolin/genome/msa_phylo/msa_core_protein" ] || { echo "ERROR: ppanggolin msa phylo produced no msa_core_protein directory" >> "$LOG"; exit 1; }
+[ -s "data/processed/{config.project}/ppanggolin/genome/msa_phylo/core_genome_alignment.aln" ] || { echo "ERROR: ppanggolin msa phylo produced no core_genome_alignment.aln" >> "$LOG"; exit 1; }
+grep -q '^>' "data/processed/{config.project}/ppanggolin/genome/msa_phylo/core_genome_alignment.aln" || { echo "ERROR: core_genome_alignment.aln contains no sequences" >> "$LOG"; exit 1; }
+[ -s "data/processed/{config.project}/ppanggolin/genome/pangenome.h5" ] || { echo "ERROR: pangenome.h5 missing after ppanggolin chain" >> "$LOG"; exit 1; }
 """
 [rules.environment]
 conda = "envs/ppanggolin.yaml"
@@ -1453,9 +1498,17 @@ output = ["data/processed/{config.project}/ppanggolin/genome/regions"]
 log = "logs/ppanggolin/genome/write_regions_{config.project}.log"
 tags = ["pangenome", "ppanggolin"]
 shell = """
-mkdir -p logs/ppanggolin/genome 2>> {log}
-ppanggolin write -f -p {input[0]} --regions --output {output[0]} 2>> {log}
-"""
+set -euo pipefail
+LOG="logs/ppanggolin/genome/write_regions_{config.project}.log"
+OUT="data/processed/{config.project}/ppanggolin/genome/regions"
+mkdir -p "$(dirname "$LOG")" "$(dirname "$OUT")"
+: >> "$LOG"
+trap 'rc=$?; if [ "$rc" -ne 0 ]; then rm -rf -- "$OUT"; fi' EXIT
+rm -rf -- "$OUT"
+[ -s "data/processed/{config.project}/ppanggolin/genome/pangenome.h5" ] || { echo "ERROR: missing or empty pangenome input: data/processed/{config.project}/ppanggolin/genome/pangenome.h5" >> "$LOG"; exit 1; }
+ppanggolin write -f -p data/processed/{config.project}/ppanggolin/genome/pangenome.h5 --regions --output "$OUT" 2>> "$LOG"
+[ -s "$OUT/plastic_regions.tsv" ] || { echo "ERROR: ppanggolin write --regions produced no plastic_regions.tsv" >> "$LOG"; exit 1; }
+grep -q '^region' "$OUT/plastic_regions.tsv" || { echo "ERROR: plastic_regions.tsv missing expected header" >> "$LOG"; exit 1; }"""
 [rules.environment]
 conda = "envs/ppanggolin.yaml"
 
@@ -1471,9 +1524,20 @@ output = ["data/processed/{config.project}/ppanggolin/genome/stats"]
 log = "logs/ppanggolin/genome/write_stats_{config.project}.log"
 tags = ["pangenome", "ppanggolin"]
 shell = """
-mkdir -p logs/ppanggolin/genome 2>> {log}
-ppanggolin write -f -p {input[0]} --stats --output {output[0]} 2>> {log}
-"""
+set -euo pipefail
+LOG="logs/ppanggolin/genome/write_stats_{config.project}.log"
+OUT="data/processed/{config.project}/ppanggolin/genome/stats"
+mkdir -p "$(dirname "$LOG")" "$(dirname "$OUT")"
+: >> "$LOG"
+trap 'rc=$?; if [ "$rc" -ne 0 ]; then rm -rf -- "$OUT"; fi' EXIT
+rm -rf -- "$OUT"
+[ -s "data/processed/{config.project}/ppanggolin/genome/pangenome.h5" ] || { echo "ERROR: missing or empty pangenome input: data/processed/{config.project}/ppanggolin/genome/pangenome.h5" >> "$LOG"; exit 1; }
+ppanggolin write -f -p data/processed/{config.project}/ppanggolin/genome/pangenome.h5 --stats --output "$OUT" 2>> "$LOG"
+for f in mean_persistent_duplication.tsv organisms_statistics.tsv; do
+  [ -s "$OUT/$f" ] || { echo "ERROR: ppanggolin write --stats produced no $f" >> "$LOG"; exit 1; }
+done
+grep -q 'persistent_family' "$OUT/mean_persistent_duplication.tsv" || { echo "ERROR: mean_persistent_duplication.tsv missing expected header" >> "$LOG"; exit 1; }
+grep -q '^organism' "$OUT/organisms_statistics.tsv" || { echo "ERROR: organisms_statistics.tsv missing expected header" >> "$LOG"; exit 1; }"""
 [rules.environment]
 conda = "envs/ppanggolin.yaml"
 
@@ -1489,9 +1553,20 @@ output = ["data/processed/{config.project}/ppanggolin/genome/spots"]
 log = "logs/ppanggolin/genome/write_spots_{config.project}.log"
 tags = ["pangenome", "ppanggolin"]
 shell = """
-mkdir -p logs/ppanggolin/genome 2>> {log}
-ppanggolin write -f -p {input[0]} --spots --output {output[0]} 2>> {log}
-"""
+set -euo pipefail
+LOG="logs/ppanggolin/genome/write_spots_{config.project}.log"
+OUT="data/processed/{config.project}/ppanggolin/genome/spots"
+mkdir -p "$(dirname "$LOG")" "$(dirname "$OUT")"
+: >> "$LOG"
+trap 'rc=$?; if [ "$rc" -ne 0 ]; then rm -rf -- "$OUT"; fi' EXIT
+rm -rf -- "$OUT"
+[ -s "data/processed/{config.project}/ppanggolin/genome/pangenome.h5" ] || { echo "ERROR: missing or empty pangenome input: data/processed/{config.project}/ppanggolin/genome/pangenome.h5" >> "$LOG"; exit 1; }
+ppanggolin write -f -p data/processed/{config.project}/ppanggolin/genome/pangenome.h5 --spots --output "$OUT" 2>> "$LOG"
+for f in spots.tsv summarize_spots.tsv; do
+  [ -s "$OUT/$f" ] || { echo "ERROR: ppanggolin write --spots produced no $f" >> "$LOG"; exit 1; }
+done
+grep -q '^spot_id' "$OUT/spots.tsv" || { echo "ERROR: spots.tsv missing expected header" >> "$LOG"; exit 1; }
+grep -q '^spot' "$OUT/summarize_spots.tsv" || { echo "ERROR: summarize_spots.tsv missing expected header" >> "$LOG"; exit 1; }"""
 [rules.environment]
 conda = "envs/ppanggolin.yaml"
 
@@ -1507,9 +1582,16 @@ output = ["data/processed/{config.project}/ppanggolin/genome/ucurve"]
 log = "logs/ppanggolin/genome/draw_ucurve_{config.project}.log"
 tags = ["pangenome", "ppanggolin"]
 shell = """
-mkdir -p logs/ppanggolin/genome 2>> {log}
-ppanggolin draw -f -p {input[0]} --ucurve --output {output[0]} 2>> {log}
-"""
+set -euo pipefail
+LOG="logs/ppanggolin/genome/draw_ucurve_{config.project}.log"
+OUT="data/processed/{config.project}/ppanggolin/genome/ucurve"
+mkdir -p "$(dirname "$LOG")" "$(dirname "$OUT")"
+: >> "$LOG"
+trap 'rc=$?; if [ "$rc" -ne 0 ]; then rm -rf -- "$OUT"; fi' EXIT
+rm -rf -- "$OUT"
+[ -s "data/processed/{config.project}/ppanggolin/genome/pangenome.h5" ] || { echo "ERROR: missing or empty pangenome input: data/processed/{config.project}/ppanggolin/genome/pangenome.h5" >> "$LOG"; exit 1; }
+ppanggolin draw -f -p data/processed/{config.project}/ppanggolin/genome/pangenome.h5 --ucurve --output "$OUT" 2>> "$LOG"
+[ -s "$OUT/Ushaped_plot.html" ] || { echo "ERROR: ppanggolin draw --ucurve produced no Ushaped_plot.html" >> "$LOG"; exit 1; }"""
 [rules.environment]
 conda = "envs/ppanggolin.yaml"
 
@@ -1525,9 +1607,16 @@ output = ["data/processed/{config.project}/ppanggolin/genome/tile_plot"]
 log = "logs/ppanggolin/genome/tile_plot_{config.project}.log"
 tags = ["pangenome", "ppanggolin"]
 shell = """
-mkdir -p logs/ppanggolin/genome 2>> {log}
-ppanggolin draw -f -p {input[0]} --tile_plot --output {output[0]} 2>> {log}
-"""
+set -euo pipefail
+LOG="logs/ppanggolin/genome/tile_plot_{config.project}.log"
+OUT="data/processed/{config.project}/ppanggolin/genome/tile_plot"
+mkdir -p "$(dirname "$LOG")" "$(dirname "$OUT")"
+: >> "$LOG"
+trap 'rc=$?; if [ "$rc" -ne 0 ]; then rm -rf -- "$OUT"; fi' EXIT
+rm -rf -- "$OUT"
+[ -s "data/processed/{config.project}/ppanggolin/genome/pangenome.h5" ] || { echo "ERROR: missing or empty pangenome input: data/processed/{config.project}/ppanggolin/genome/pangenome.h5" >> "$LOG"; exit 1; }
+ppanggolin draw -f -p data/processed/{config.project}/ppanggolin/genome/pangenome.h5 --tile_plot --output "$OUT" 2>> "$LOG"
+[ -s "$OUT/tile_plot.html" ] || { echo "ERROR: ppanggolin draw --tile_plot produced no tile_plot.html" >> "$LOG"; exit 1; }"""
 [rules.environment]
 conda = "envs/ppanggolin.yaml"
 
@@ -1543,9 +1632,16 @@ output = ["data/processed/{config.project}/ppanggolin/genome/tile_plot_nocloud"]
 log = "logs/ppanggolin/genome/tile_plot_nocloud_{config.project}.log"
 tags = ["pangenome", "ppanggolin"]
 shell = """
-mkdir -p logs/ppanggolin/genome 2>> {log}
-ppanggolin draw -f -p {input[0]} --tile_plot --nocloud --output {output[0]} 2>> {log}
-"""
+set -euo pipefail
+LOG="logs/ppanggolin/genome/tile_plot_nocloud_{config.project}.log"
+OUT="data/processed/{config.project}/ppanggolin/genome/tile_plot_nocloud"
+mkdir -p "$(dirname "$LOG")" "$(dirname "$OUT")"
+: >> "$LOG"
+trap 'rc=$?; if [ "$rc" -ne 0 ]; then rm -rf -- "$OUT"; fi' EXIT
+rm -rf -- "$OUT"
+[ -s "data/processed/{config.project}/ppanggolin/genome/pangenome.h5" ] || { echo "ERROR: missing or empty pangenome input: data/processed/{config.project}/ppanggolin/genome/pangenome.h5" >> "$LOG"; exit 1; }
+ppanggolin draw -f -p data/processed/{config.project}/ppanggolin/genome/pangenome.h5 --tile_plot --nocloud --output "$OUT" 2>> "$LOG"
+[ -s "$OUT/tile_plot.html" ] || { echo "ERROR: ppanggolin draw --tile_plot --nocloud produced no tile_plot.html" >> "$LOG"; exit 1; }"""
 [rules.environment]
 conda = "envs/ppanggolin.yaml"
 
@@ -1561,9 +1657,22 @@ output = ["data/processed/{config.project}/ppanggolin/genome/spots_draw"]
 log = "logs/ppanggolin/genome/draw_spots_{config.project}.log"
 tags = ["pangenome", "ppanggolin"]
 shell = """
-mkdir -p logs/ppanggolin/genome 2>> {log}
-ppanggolin draw -f -p {input[0]} --spots all --output {output[0]} 2>> {log}
-"""
+set -euo pipefail
+LOG="logs/ppanggolin/genome/draw_spots_{config.project}.log"
+OUT="data/processed/{config.project}/ppanggolin/genome/spots_draw"
+mkdir -p "$(dirname "$LOG")" "$(dirname "$OUT")"
+: >> "$LOG"
+trap 'rc=$?; if [ "$rc" -ne 0 ]; then rm -rf -- "$OUT"; fi' EXIT
+rm -rf -- "$OUT"
+[ -s "data/processed/{config.project}/ppanggolin/genome/pangenome.h5" ] || { echo "ERROR: missing or empty pangenome input: data/processed/{config.project}/ppanggolin/genome/pangenome.h5" >> "$LOG"; exit 1; }
+ppanggolin draw -f -p data/processed/{config.project}/ppanggolin/genome/pangenome.h5 --spots all --output "$OUT" 2>> "$LOG"
+found=0
+for f in "$OUT"/spot_*.html; do
+  [ -e "$f" ] || continue
+  [ -s "$f" ] || { echo "ERROR: empty spot figure: $f" >> "$LOG"; exit 1; }
+  found=1
+done
+[ "$found" -eq 1 ] || { echo "ERROR: ppanggolin draw --spots produced no spot_*.html" >> "$LOG"; exit 1; }"""
 [rules.environment]
 conda = "envs/ppanggolin.yaml"
 
@@ -1579,11 +1688,21 @@ output = ["data/processed/{config.project}/ppanggolin/genome/gexf"]
 log = "logs/ppanggolin/genome/gexf_{config.project}.log"
 tags = ["pangenome", "ppanggolin"]
 shell = """
-mkdir -p logs/ppanggolin/genome 2>> {log}
-ppanggolin write -f -p {input[0]} --light_gexf --output {output[0]} 2>> {log}
-ppanggolin write -f -p {input[0]} --gexf --output {output[0]} 2>> {log}
-ppanggolin write -f -p {input[0]} --json --output {output[0]} 2>> {log}
-"""
+set -euo pipefail
+LOG="logs/ppanggolin/genome/gexf_{config.project}.log"
+OUT="data/processed/{config.project}/ppanggolin/genome/gexf"
+mkdir -p "$(dirname "$LOG")" "$(dirname "$OUT")"
+: >> "$LOG"
+trap 'rc=$?; if [ "$rc" -ne 0 ]; then rm -rf -- "$OUT"; fi' EXIT
+rm -rf -- "$OUT"
+[ -s "data/processed/{config.project}/ppanggolin/genome/pangenome.h5" ] || { echo "ERROR: missing or empty pangenome input: data/processed/{config.project}/ppanggolin/genome/pangenome.h5" >> "$LOG"; exit 1; }
+ppanggolin write -f -p data/processed/{config.project}/ppanggolin/genome/pangenome.h5 --light_gexf --output "$OUT" 2>> "$LOG"
+ppanggolin write -f -p data/processed/{config.project}/ppanggolin/genome/pangenome.h5 --gexf --output "$OUT" 2>> "$LOG"
+ppanggolin write -f -p data/processed/{config.project}/ppanggolin/genome/pangenome.h5 --json --output "$OUT" 2>> "$LOG"
+for f in pangenomeGraph.gexf pangenomeGraph.json; do
+  [ -s "$OUT/$f" ] || { echo "ERROR: ppanggolin write gexf chain produced no $f" >> "$LOG"; exit 1; }
+done
+grep -q '<gexf' "$OUT/pangenomeGraph.gexf" || { echo "ERROR: pangenomeGraph.gexf is not a gexf document" >> "$LOG"; exit 1; }"""
 [rules.environment]
 conda = "envs/ppanggolin.yaml"
 
@@ -1599,10 +1718,21 @@ output = ["data/processed/{config.project}/ppanggolin/genome/gene_pres_abs"]
 log = "logs/ppanggolin/genome/gene_pres_abs_{config.project}.log"
 tags = ["pangenome", "ppanggolin"]
 shell = """
-mkdir -p logs/ppanggolin/genome 2>> {log}
-ppanggolin write -f -p {input[0]} --Rtab --output {output[0]} 2>> {log}
-ppanggolin write -f -p {input[0]} --csv --output {output[0]} 2>> {log}
-"""
+set -euo pipefail
+LOG="logs/ppanggolin/genome/gene_pres_abs_{config.project}.log"
+OUT="data/processed/{config.project}/ppanggolin/genome/gene_pres_abs"
+mkdir -p "$(dirname "$LOG")" "$(dirname "$OUT")"
+: >> "$LOG"
+trap 'rc=$?; if [ "$rc" -ne 0 ]; then rm -rf -- "$OUT"; fi' EXIT
+rm -rf -- "$OUT"
+[ -s "data/processed/{config.project}/ppanggolin/genome/pangenome.h5" ] || { echo "ERROR: missing or empty pangenome input: data/processed/{config.project}/ppanggolin/genome/pangenome.h5" >> "$LOG"; exit 1; }
+ppanggolin write -f -p data/processed/{config.project}/ppanggolin/genome/pangenome.h5 --Rtab --output "$OUT" 2>> "$LOG"
+ppanggolin write -f -p data/processed/{config.project}/ppanggolin/genome/pangenome.h5 --csv --output "$OUT" 2>> "$LOG"
+for f in gene_presence_absence.Rtab matrix.csv; do
+  [ -s "$OUT/$f" ] || { echo "ERROR: ppanggolin write gene presence/absence chain produced no $f" >> "$LOG"; exit 1; }
+done
+grep -q '^Gene' "$OUT/gene_presence_absence.Rtab" || { echo "ERROR: gene_presence_absence.Rtab missing expected header" >> "$LOG"; exit 1; }
+grep -q '^"Gene"' "$OUT/matrix.csv" || { echo "ERROR: matrix.csv missing expected header" >> "$LOG"; exit 1; }"""
 [rules.environment]
 conda = "envs/ppanggolin.yaml"
 
@@ -1618,9 +1748,22 @@ output = ["data/processed/{config.project}/ppanggolin/genome/partitions"]
 log = "logs/ppanggolin/genome/partitions_{config.project}.log"
 tags = ["pangenome", "ppanggolin"]
 shell = """
-mkdir -p logs/ppanggolin/genome 2>> {log}
-ppanggolin write -f -p {input[0]} --partitions --output $(dirname {input[0]}) 2>> {log}
-"""
+set -euo pipefail
+LOG="logs/ppanggolin/genome/partitions_{config.project}.log"
+OUT="data/processed/{config.project}/ppanggolin/genome/partitions"
+mkdir -p "$(dirname "$LOG")" "$(dirname "$OUT")"
+: >> "$LOG"
+trap 'rc=$?; if [ "$rc" -ne 0 ]; then rm -rf -- "$OUT"; fi' EXIT
+rm -rf -- "$OUT"
+[ -s "data/processed/{config.project}/ppanggolin/genome/pangenome.h5" ] || { echo "ERROR: missing or empty pangenome input: data/processed/{config.project}/ppanggolin/genome/pangenome.h5" >> "$LOG"; exit 1; }
+ppanggolin write -f -p data/processed/{config.project}/ppanggolin/genome/pangenome.h5 --partitions --output $(dirname data/processed/{config.project}/ppanggolin/genome/pangenome.h5) 2>> "$LOG"
+for f in undefined soft_core exact_core exact_accessory soft_accessory persistent shell cloud; do
+  [ -f "$OUT/$f.txt" ] || { echo "ERROR: ppanggolin write --partitions produced no $f.txt" >> "$LOG"; exit 1; }
+done
+if ! grep -q . "$OUT"/*.txt; then
+  echo "ERROR: ppanggolin write --partitions wrote only empty partition tables" >> "$LOG"
+  exit 1
+fi"""
 [rules.environment]
 conda = "envs/ppanggolin.yaml"
 
@@ -1636,9 +1779,23 @@ output = ["data/processed/{config.project}/ppanggolin/genome/projection"]
 log = "logs/ppanggolin/genome/projection_{config.project}.log"
 tags = ["pangenome", "ppanggolin"]
 shell = """
-mkdir -p logs/ppanggolin/genome 2>> {log}
-ppanggolin write -f -p {input[0]} --projection --output $(dirname {input[0]}) 2>> {log}
-"""
+set -euo pipefail
+LOG="logs/ppanggolin/genome/projection_{config.project}.log"
+OUT="data/processed/{config.project}/ppanggolin/genome/projection"
+mkdir -p "$(dirname "$LOG")" "$(dirname "$OUT")"
+: >> "$LOG"
+trap 'rc=$?; if [ "$rc" -ne 0 ]; then rm -rf -- "$OUT"; fi' EXIT
+rm -rf -- "$OUT"
+[ -s "data/processed/{config.project}/ppanggolin/genome/pangenome.h5" ] || { echo "ERROR: missing or empty pangenome input: data/processed/{config.project}/ppanggolin/genome/pangenome.h5" >> "$LOG"; exit 1; }
+ppanggolin write -f -p data/processed/{config.project}/ppanggolin/genome/pangenome.h5 --projection --output $(dirname data/processed/{config.project}/ppanggolin/genome/pangenome.h5) 2>> "$LOG"
+found=0
+for f in "$OUT"/*.tsv; do
+  [ -e "$f" ] || continue
+  [ -s "$f" ] || { echo "ERROR: empty projection table: $f" >> "$LOG"; exit 1; }
+  grep -q '^gene' "$f" || { echo "ERROR: projection table missing expected header: $f" >> "$LOG"; exit 1; }
+  found=1
+done
+[ "$found" -eq 1 ] || { echo "ERROR: ppanggolin write --projection produced no projection tables" >> "$LOG"; exit 1; }"""
 [rules.environment]
 conda = "envs/ppanggolin.yaml"
 
@@ -1654,9 +1811,16 @@ output = ["data/processed/{config.project}/ppanggolin/genome/families"]
 log = "logs/ppanggolin/genome/families_{config.project}.log"
 tags = ["pangenome", "ppanggolin"]
 shell = """
-mkdir -p logs/ppanggolin/genome 2>> {log}
-ppanggolin write -f -p {input[0]} --families_tsv --output {output[0]} 2>> {log}
-"""
+set -euo pipefail
+LOG="logs/ppanggolin/genome/families_{config.project}.log"
+OUT="data/processed/{config.project}/ppanggolin/genome/families"
+mkdir -p "$(dirname "$LOG")" "$(dirname "$OUT")"
+: >> "$LOG"
+trap 'rc=$?; if [ "$rc" -ne 0 ]; then rm -rf -- "$OUT"; fi' EXIT
+rm -rf -- "$OUT"
+[ -s "data/processed/{config.project}/ppanggolin/genome/pangenome.h5" ] || { echo "ERROR: missing or empty pangenome input: data/processed/{config.project}/ppanggolin/genome/pangenome.h5" >> "$LOG"; exit 1; }
+ppanggolin write -f -p data/processed/{config.project}/ppanggolin/genome/pangenome.h5 --families_tsv --output "$OUT" 2>> "$LOG"
+[ -s "$OUT/gene_families.tsv" ] || { echo "ERROR: ppanggolin write --families_tsv produced no gene_families.tsv" >> "$LOG"; exit 1; }"""
 [rules.environment]
 conda = "envs/ppanggolin.yaml"
 
@@ -1672,9 +1836,18 @@ output = ["data/processed/{config.project}/ppanggolin/genome/borders"]
 log = "logs/ppanggolin/genome/borders_{config.project}.log"
 tags = ["pangenome", "ppanggolin"]
 shell = """
-mkdir -p logs/ppanggolin/genome 2>> {log}
-ppanggolin write -f -p {input[0]} --borders --output {output[0]} 2>> {log}
-"""
+set -euo pipefail
+LOG="logs/ppanggolin/genome/borders_{config.project}.log"
+OUT="data/processed/{config.project}/ppanggolin/genome/borders"
+mkdir -p "$(dirname "$LOG")" "$(dirname "$OUT")"
+: >> "$LOG"
+trap 'rc=$?; if [ "$rc" -ne 0 ]; then rm -rf -- "$OUT"; fi' EXIT
+rm -rf -- "$OUT"
+[ -s "data/processed/{config.project}/ppanggolin/genome/pangenome.h5" ] || { echo "ERROR: missing or empty pangenome input: data/processed/{config.project}/ppanggolin/genome/pangenome.h5" >> "$LOG"; exit 1; }
+ppanggolin write -f -p data/processed/{config.project}/ppanggolin/genome/pangenome.h5 --borders --output "$OUT" 2>> "$LOG"
+[ -s "$OUT/spot_borders.tsv" ] || { echo "ERROR: ppanggolin write --borders produced no spot_borders.tsv" >> "$LOG"; exit 1; }
+[ -f "$OUT/border_protein_genes.fasta" ] || { echo "ERROR: ppanggolin write --borders produced no border_protein_genes.fasta" >> "$LOG"; exit 1; }
+grep -q '^spot_id' "$OUT/spot_borders.tsv" || { echo "ERROR: spot_borders.tsv missing expected header" >> "$LOG"; exit 1; }"""
 [rules.environment]
 conda = "envs/ppanggolin.yaml"
 
@@ -1690,9 +1863,21 @@ output = ["data/processed/{config.project}/ppanggolin/genome/modules"]
 log = "logs/ppanggolin/genome/modules_{config.project}.log"
 tags = ["pangenome", "ppanggolin"]
 shell = """
-mkdir -p logs/ppanggolin/genome 2>> {log}
-ppanggolin write -f -p {input[0]} --modules --output {output[0]} 2>> {log}
-"""
+set -euo pipefail
+LOG="logs/ppanggolin/genome/modules_{config.project}.log"
+OUT="data/processed/{config.project}/ppanggolin/genome/modules"
+mkdir -p "$(dirname "$LOG")" "$(dirname "$OUT")"
+: >> "$LOG"
+trap 'rc=$?; if [ "$rc" -ne 0 ]; then rm -rf -- "$OUT"; fi' EXIT
+rm -rf -- "$OUT"
+[ -s "data/processed/{config.project}/ppanggolin/genome/pangenome.h5" ] || { echo "ERROR: missing or empty pangenome input: data/processed/{config.project}/ppanggolin/genome/pangenome.h5" >> "$LOG"; exit 1; }
+ppanggolin write -f -p data/processed/{config.project}/ppanggolin/genome/pangenome.h5 --modules --output "$OUT" 2>> "$LOG"
+for f in modules_summary.tsv functional_modules.tsv modules_in_organisms.tsv; do
+  [ -s "$OUT/$f" ] || { echo "ERROR: ppanggolin write --modules produced no $f" >> "$LOG"; exit 1; }
+done
+grep -q '^module_id' "$OUT/modules_summary.tsv" || { echo "ERROR: modules_summary.tsv missing expected header" >> "$LOG"; exit 1; }
+grep -q '^module_id' "$OUT/functional_modules.tsv" || { echo "ERROR: functional_modules.tsv missing expected header" >> "$LOG"; exit 1; }
+grep -q '^module_id' "$OUT/modules_in_organisms.tsv" || { echo "ERROR: modules_in_organisms.tsv missing expected header" >> "$LOG"; exit 1; }"""
 [rules.environment]
 conda = "envs/ppanggolin.yaml"
 
@@ -1708,9 +1893,20 @@ output = ["data/processed/{config.project}/ppanggolin/genome/spot_modules"]
 log = "logs/ppanggolin/genome/spot_modules_{config.project}.log"
 tags = ["pangenome", "ppanggolin"]
 shell = """
-mkdir -p logs/ppanggolin/genome 2>> {log}
-ppanggolin write -f -p {input[0]} --spot_modules --output {output[0]} 2>> {log}
-"""
+set -euo pipefail
+LOG="logs/ppanggolin/genome/spot_modules_{config.project}.log"
+OUT="data/processed/{config.project}/ppanggolin/genome/spot_modules"
+mkdir -p "$(dirname "$LOG")" "$(dirname "$OUT")"
+: >> "$LOG"
+trap 'rc=$?; if [ "$rc" -ne 0 ]; then rm -rf -- "$OUT"; fi' EXIT
+rm -rf -- "$OUT"
+[ -s "data/processed/{config.project}/ppanggolin/genome/pangenome.h5" ] || { echo "ERROR: missing or empty pangenome input: data/processed/{config.project}/ppanggolin/genome/pangenome.h5" >> "$LOG"; exit 1; }
+ppanggolin write -f -p data/processed/{config.project}/ppanggolin/genome/pangenome.h5 --spot_modules --output "$OUT" 2>> "$LOG"
+for f in modules_spots.tsv modules_RGP_lists.tsv; do
+  [ -s "$OUT/$f" ] || { echo "ERROR: ppanggolin write --spot_modules produced no $f" >> "$LOG"; exit 1; }
+done
+grep -q '^module_id' "$OUT/modules_spots.tsv" || { echo "ERROR: modules_spots.tsv missing expected header" >> "$LOG"; exit 1; }
+grep -q '^representative_RGP' "$OUT/modules_RGP_lists.tsv" || { echo "ERROR: modules_RGP_lists.tsv missing expected header" >> "$LOG"; exit 1; }"""
 [rules.environment]
 conda = "envs/ppanggolin.yaml"
 
@@ -1731,37 +1927,69 @@ output = [
 log = "logs/ppanggolin/genome_roary/ppanggolin_roary_{config.project}.log"
 tags = ["pangenome", "ppanggolin"]
 shell = """
-mkdir -p logs/ppanggolin/genome_roary data/interim/tmp/ppanggolin/{config.project} 2>> {log}
-TMPDIR="data/interim/tmp/ppanggolin/{config.project}"
-OUTDIR=$(dirname {output[0]})
-mkdir -p $OUTDIR
-INPUT_GFF="$TMPDIR/prokka_gff_roary.txt"
-ORGANISM_ANNOTATION_LIST="$TMPDIR/ORGANISM_ANNOTATION_LIST_roary.txt"
-CLUSTERS_FILE="$TMPDIR/CLUSTERS_FILE.txt"
-echo '{input}' > $INPUT_GFF
-echo "Preparing input data for ppanggolin..." >> {log}
-python scripts/prep_ppanggolin_from_roary.py "$INPUT_GFF" "$ORGANISM_ANNOTATION_LIST" 2>> {log}
-echo "Converting Roary output to mmseqs2 format" >> {log}
-python scripts/prep_roary_cluster_to_mmseqs2_format.py {input[0]}/clustered_proteins $CLUSTERS_FILE 2>> {log}
-echo "##### 1 Running ppanggolin annotate... #####" >> {log}
-ppanggolin annotate --cpu {threads} --anno $ORGANISM_ANNOTATION_LIST --output $OUTDIR --force --verbose 1 2>> {log}
-echo "##### 2 Running ppanggolin cluster... #####" >> {log}
-ppanggolin cluster --cpu {threads} --identity 0.8 --coverage 0.8 -p {output[0]} --clusters $CLUSTERS_FILE --infer_singletons --verbose 1 2>> {log}
-echo "##### 3. Building pangenome graph with ppanggolin graph... #####" >> {log}
-ppanggolin graph -p {output[0]} --cpu {threads} --verbose 1 2>> {log}
-echo "##### 3. Partitioning graph with ppanggolin partition... #####" >> {log}
-ppanggolin partition -p {output[0]} --cpu {threads} --verbose 1 2>> {log}
-echo "#### 4. Predicting region of genome plasticity with ppanggolin rgp... ####" >> {log}
-ppanggolin rgp -p {output[0]} --cpu {threads} --verbose 1 2>> {log}
-echo "#### 5. Finding spots of insertion with ppanggolin spot... ####" >> {log}
-ppanggolin spot -p {output[0]} --cpu {threads} --verbose 1 2>> {log}
-echo "#### 6. Finding conserved modules with ppanggolin module... ####" >> {log}
-ppanggolin module -p {output[0]} --cpu {threads} --verbose 1 2>> {log}
-echo "#### 7. Calculating rarefaction curves with ppanggolin rarefaction... ####" >> {log}
-ppanggolin rarefaction -f --min 5 --max 50 --depth 30 -p {output[0]} --cpu {threads} --output {output[1]} 2>> {log}
-echo "#### 8. Building trees using ppanggolin msa... ####" >> {log}
-ppanggolin msa -f -p {output[0]} --partition core --output {output[2]} 2>> {log}
-ppanggolin msa -f -p {output[0]} --phylo --output {output[3]} 2>> {log}
+set -euo pipefail
+LOG="logs/ppanggolin/genome_roary/ppanggolin_roary_{config.project}.log"
+OUTDIR="data/processed/{config.project}/ppanggolin/genome_roary"
+mkdir -p "$(dirname "$LOG")" "data/interim/tmp/ppanggolin/{config.project}"
+: >> "$LOG"
+trap 'rc=$?; if [ "$rc" -ne 0 ]; then rm -rf -- "data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5" "data/processed/{config.project}/ppanggolin/genome_roary/rarefaction" "data/processed/{config.project}/ppanggolin/genome_roary/msa_core" "data/processed/{config.project}/ppanggolin/genome_roary/msa_phylo"; fi' EXIT
+rm -rf -- "data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5" "data/processed/{config.project}/ppanggolin/genome_roary/rarefaction" "data/processed/{config.project}/ppanggolin/genome_roary/msa_core" "data/processed/{config.project}/ppanggolin/genome_roary/msa_phylo"
+mkdir -p "$OUTDIR"
+INPUT_GFF="data/interim/tmp/ppanggolin/{config.project}/prokka_gff_roary.txt"
+ORGANISM_ANNOTATION_LIST="data/interim/tmp/ppanggolin/{config.project}/ORGANISM_ANNOTATION_LIST_roary.txt"
+CLUSTERS_FILE="data/interim/tmp/ppanggolin/{config.project}/CLUSTERS_FILE.txt"
+gff_list=""
+for gff in {input}; do
+  case "$gff" in
+    *.gff) gff_list="${gff_list:+$gff_list }$gff" ;;
+  esac
+done
+[ -n "$gff_list" ] || { echo "ERROR: no prokka GFF inputs found for ppanggolin_genome_roary" >> "$LOG"; exit 1; }
+printf '%s\n' "$gff_list" > "$INPUT_GFF"
+echo "Preparing input data for ppanggolin..." >> "$LOG"
+python scripts/prep_ppanggolin_from_roary.py "$INPUT_GFF" "$ORGANISM_ANNOTATION_LIST" 2>> "$LOG"
+[ -s "$ORGANISM_ANNOTATION_LIST" ] || { echo "ERROR: prep_ppanggolin_from_roary.py produced no annotation list" >> "$LOG"; exit 1; }
+echo "Converting Roary output to mmseqs2 format" >> "$LOG"
+python scripts/prep_roary_cluster_to_mmseqs2_format.py data/interim/roary/{config.project}/clustered_proteins "$CLUSTERS_FILE" 2>> "$LOG"
+[ -s "$CLUSTERS_FILE" ] || { echo "ERROR: prep_roary_cluster_to_mmseqs2_format.py produced no cluster file" >> "$LOG"; exit 1; }
+echo "##### 1. Running ppanggolin annotate... #####" >> "$LOG"
+ppanggolin annotate --anno "$ORGANISM_ANNOTATION_LIST" --output "$OUTDIR" --cpu {threads} --force --verbose 1 2>> "$LOG"
+[ -s "data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5" ] || { echo "ERROR: ppanggolin annotate produced no pangenome.h5" >> "$LOG"; exit 1; }
+echo "##### 2. Building gene families with ppanggolin cluster... #####" >> "$LOG"
+ppanggolin cluster -p "data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5" --identity 0.8 --coverage 0.8 --clusters "$CLUSTERS_FILE" --infer_singletons --cpu {threads} --verbose 1 2>> "$LOG"
+echo "##### 3. Building pangenome graph with ppanggolin graph... #####" >> "$LOG"
+ppanggolin graph -p "data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5" --cpu {threads} --verbose 1 2>> "$LOG"
+echo "##### 3. Partitioning graph with ppanggolin partition... #####" >> "$LOG"
+ppanggolin partition -p "data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5" --cpu {threads} --verbose 1 2>> "$LOG"
+echo "#### 4. Predicting region of genome plasticity with ppanggolin rgp... ####" >> "$LOG"
+ppanggolin rgp -p "data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5" --cpu {threads} --verbose 1 2>> "$LOG"
+echo "#### 5. Finding spots of insertion with ppanggolin spot... ####" >> "$LOG"
+ppanggolin spot -p "data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5" --cpu {threads} --verbose 1 2>> "$LOG"
+echo "#### 6. Finding conserved modules with ppanggolin module... ####" >> "$LOG"
+ppanggolin module -p "data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5" --cpu {threads} --verbose 1 2>> "$LOG"
+echo "#### 7. Calculating rarefaction curves with ppanggolin rarefaction... ####" >> "$LOG"
+ppanggolin rarefaction -f --min 5 --max 50 --depth 30 -p "data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5" --cpu {threads} --output "data/processed/{config.project}/ppanggolin/genome_roary/rarefaction" 2>> "$LOG"
+for f in rarefaction.csv rarefaction_parameters.csv rarefaction_curve.html; do
+  [ -s "data/processed/{config.project}/ppanggolin/genome_roary/rarefaction/$f" ] || { echo "ERROR: ppanggolin rarefaction produced no $f" >> "$LOG"; exit 1; }
+done
+grep -q '^nb_org,persistent,shell' "data/processed/{config.project}/ppanggolin/genome_roary/rarefaction/rarefaction.csv" || { echo "ERROR: rarefaction.csv missing expected header" >> "$LOG"; exit 1; }
+grep -q '^partition,kappa,gamma' "data/processed/{config.project}/ppanggolin/genome_roary/rarefaction/rarefaction_parameters.csv" || { echo "ERROR: rarefaction_parameters.csv missing expected header" >> "$LOG"; exit 1; }
+echo "#### 8. Building trees using ppanggolin msa... ####" >> "$LOG"
+ppanggolin msa -f -p "data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5" --partition core --output "data/processed/{config.project}/ppanggolin/genome_roary/msa_core" 2>> "$LOG"
+[ -d "data/processed/{config.project}/ppanggolin/genome_roary/msa_core/msa_core_protein" ] || { echo "ERROR: ppanggolin msa core produced no msa_core_protein directory" >> "$LOG"; exit 1; }
+found=0
+for f in "data/processed/{config.project}/ppanggolin/genome_roary/msa_core"/msa_core_protein/*.aln; do
+  [ -e "$f" ] || continue
+  [ -s "$f" ] || { echo "ERROR: empty core MSA alignment: $f" >> "$LOG"; exit 1; }
+  grep -q '^>' "$f" || { echo "ERROR: core MSA alignment missing sequence header: $f" >> "$LOG"; exit 1; }
+  found=1
+done
+[ "$found" -eq 1 ] || { echo "ERROR: ppanggolin msa core produced no alignment files" >> "$LOG"; exit 1; }
+ppanggolin msa -f -p "data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5" --phylo --output "data/processed/{config.project}/ppanggolin/genome_roary/msa_phylo" 2>> "$LOG"
+[ -d "data/processed/{config.project}/ppanggolin/genome_roary/msa_phylo/msa_core_protein" ] || { echo "ERROR: ppanggolin msa phylo produced no msa_core_protein directory" >> "$LOG"; exit 1; }
+[ -s "data/processed/{config.project}/ppanggolin/genome_roary/msa_phylo/core_genome_alignment.aln" ] || { echo "ERROR: ppanggolin msa phylo produced no core_genome_alignment.aln" >> "$LOG"; exit 1; }
+grep -q '^>' "data/processed/{config.project}/ppanggolin/genome_roary/msa_phylo/core_genome_alignment.aln" || { echo "ERROR: core_genome_alignment.aln contains no sequences" >> "$LOG"; exit 1; }
+[ -s "data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5" ] || { echo "ERROR: pangenome.h5 missing after ppanggolin chain" >> "$LOG"; exit 1; }
 """
 [rules.environment]
 conda = "envs/ppanggolin.yaml"
@@ -1778,9 +2006,17 @@ output = ["data/processed/{config.project}/ppanggolin/genome_roary/regions"]
 log = "logs/ppanggolin/genome_roary/write_regions_{config.project}.log"
 tags = ["pangenome", "ppanggolin"]
 shell = """
-mkdir -p logs/ppanggolin/genome_roary 2>> {log}
-ppanggolin write -f -p {input[0]} --regions --output {output[0]} 2>> {log}
-"""
+set -euo pipefail
+LOG="logs/ppanggolin/genome_roary/write_regions_{config.project}.log"
+OUT="data/processed/{config.project}/ppanggolin/genome_roary/regions"
+mkdir -p "$(dirname "$LOG")" "$(dirname "$OUT")"
+: >> "$LOG"
+trap 'rc=$?; if [ "$rc" -ne 0 ]; then rm -rf -- "$OUT"; fi' EXIT
+rm -rf -- "$OUT"
+[ -s "data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5" ] || { echo "ERROR: missing or empty pangenome input: data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5" >> "$LOG"; exit 1; }
+ppanggolin write -f -p data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5 --regions --output "$OUT" 2>> "$LOG"
+[ -s "$OUT/plastic_regions.tsv" ] || { echo "ERROR: ppanggolin write --regions produced no plastic_regions.tsv" >> "$LOG"; exit 1; }
+grep -q '^region' "$OUT/plastic_regions.tsv" || { echo "ERROR: plastic_regions.tsv missing expected header" >> "$LOG"; exit 1; }"""
 [rules.environment]
 conda = "envs/ppanggolin.yaml"
 
@@ -1796,9 +2032,20 @@ output = ["data/processed/{config.project}/ppanggolin/genome_roary/stats"]
 log = "logs/ppanggolin/genome_roary/write_stats_{config.project}.log"
 tags = ["pangenome", "ppanggolin"]
 shell = """
-mkdir -p logs/ppanggolin/genome_roary 2>> {log}
-ppanggolin write -f -p {input[0]} --stats --output {output[0]} 2>> {log}
-"""
+set -euo pipefail
+LOG="logs/ppanggolin/genome_roary/write_stats_{config.project}.log"
+OUT="data/processed/{config.project}/ppanggolin/genome_roary/stats"
+mkdir -p "$(dirname "$LOG")" "$(dirname "$OUT")"
+: >> "$LOG"
+trap 'rc=$?; if [ "$rc" -ne 0 ]; then rm -rf -- "$OUT"; fi' EXIT
+rm -rf -- "$OUT"
+[ -s "data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5" ] || { echo "ERROR: missing or empty pangenome input: data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5" >> "$LOG"; exit 1; }
+ppanggolin write -f -p data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5 --stats --output "$OUT" 2>> "$LOG"
+for f in mean_persistent_duplication.tsv organisms_statistics.tsv; do
+  [ -s "$OUT/$f" ] || { echo "ERROR: ppanggolin write --stats produced no $f" >> "$LOG"; exit 1; }
+done
+grep -q 'persistent_family' "$OUT/mean_persistent_duplication.tsv" || { echo "ERROR: mean_persistent_duplication.tsv missing expected header" >> "$LOG"; exit 1; }
+grep -q '^organism' "$OUT/organisms_statistics.tsv" || { echo "ERROR: organisms_statistics.tsv missing expected header" >> "$LOG"; exit 1; }"""
 [rules.environment]
 conda = "envs/ppanggolin.yaml"
 
@@ -1814,9 +2061,20 @@ output = ["data/processed/{config.project}/ppanggolin/genome_roary/spots"]
 log = "logs/ppanggolin/genome_roary/write_spots_{config.project}.log"
 tags = ["pangenome", "ppanggolin"]
 shell = """
-mkdir -p logs/ppanggolin/genome_roary 2>> {log}
-ppanggolin write -f -p {input[0]} --spots --output {output[0]} 2>> {log}
-"""
+set -euo pipefail
+LOG="logs/ppanggolin/genome_roary/write_spots_{config.project}.log"
+OUT="data/processed/{config.project}/ppanggolin/genome_roary/spots"
+mkdir -p "$(dirname "$LOG")" "$(dirname "$OUT")"
+: >> "$LOG"
+trap 'rc=$?; if [ "$rc" -ne 0 ]; then rm -rf -- "$OUT"; fi' EXIT
+rm -rf -- "$OUT"
+[ -s "data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5" ] || { echo "ERROR: missing or empty pangenome input: data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5" >> "$LOG"; exit 1; }
+ppanggolin write -f -p data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5 --spots --output "$OUT" 2>> "$LOG"
+for f in spots.tsv summarize_spots.tsv; do
+  [ -s "$OUT/$f" ] || { echo "ERROR: ppanggolin write --spots produced no $f" >> "$LOG"; exit 1; }
+done
+grep -q '^spot_id' "$OUT/spots.tsv" || { echo "ERROR: spots.tsv missing expected header" >> "$LOG"; exit 1; }
+grep -q '^spot' "$OUT/summarize_spots.tsv" || { echo "ERROR: summarize_spots.tsv missing expected header" >> "$LOG"; exit 1; }"""
 [rules.environment]
 conda = "envs/ppanggolin.yaml"
 
@@ -1832,9 +2090,16 @@ output = ["data/processed/{config.project}/ppanggolin/genome_roary/ucurve"]
 log = "logs/ppanggolin/genome_roary/draw_ucurve_{config.project}.log"
 tags = ["pangenome", "ppanggolin"]
 shell = """
-mkdir -p logs/ppanggolin/genome_roary 2>> {log}
-ppanggolin draw -f -p {input[0]} --ucurve --output {output[0]} 2>> {log}
-"""
+set -euo pipefail
+LOG="logs/ppanggolin/genome_roary/draw_ucurve_{config.project}.log"
+OUT="data/processed/{config.project}/ppanggolin/genome_roary/ucurve"
+mkdir -p "$(dirname "$LOG")" "$(dirname "$OUT")"
+: >> "$LOG"
+trap 'rc=$?; if [ "$rc" -ne 0 ]; then rm -rf -- "$OUT"; fi' EXIT
+rm -rf -- "$OUT"
+[ -s "data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5" ] || { echo "ERROR: missing or empty pangenome input: data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5" >> "$LOG"; exit 1; }
+ppanggolin draw -f -p data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5 --ucurve --output "$OUT" 2>> "$LOG"
+[ -s "$OUT/Ushaped_plot.html" ] || { echo "ERROR: ppanggolin draw --ucurve produced no Ushaped_plot.html" >> "$LOG"; exit 1; }"""
 [rules.environment]
 conda = "envs/ppanggolin.yaml"
 
@@ -1850,9 +2115,16 @@ output = ["data/processed/{config.project}/ppanggolin/genome_roary/tile_plot"]
 log = "logs/ppanggolin/genome_roary/tile_plot_{config.project}.log"
 tags = ["pangenome", "ppanggolin"]
 shell = """
-mkdir -p logs/ppanggolin/genome_roary 2>> {log}
-ppanggolin draw -f -p {input[0]} --tile_plot --output {output[0]} 2>> {log}
-"""
+set -euo pipefail
+LOG="logs/ppanggolin/genome_roary/tile_plot_{config.project}.log"
+OUT="data/processed/{config.project}/ppanggolin/genome_roary/tile_plot"
+mkdir -p "$(dirname "$LOG")" "$(dirname "$OUT")"
+: >> "$LOG"
+trap 'rc=$?; if [ "$rc" -ne 0 ]; then rm -rf -- "$OUT"; fi' EXIT
+rm -rf -- "$OUT"
+[ -s "data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5" ] || { echo "ERROR: missing or empty pangenome input: data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5" >> "$LOG"; exit 1; }
+ppanggolin draw -f -p data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5 --tile_plot --output "$OUT" 2>> "$LOG"
+[ -s "$OUT/tile_plot.html" ] || { echo "ERROR: ppanggolin draw --tile_plot produced no tile_plot.html" >> "$LOG"; exit 1; }"""
 [rules.environment]
 conda = "envs/ppanggolin.yaml"
 
@@ -1868,9 +2140,16 @@ output = ["data/processed/{config.project}/ppanggolin/genome_roary/tile_plot_noc
 log = "logs/ppanggolin/genome_roary/tile_plot_nocloud_{config.project}.log"
 tags = ["pangenome", "ppanggolin"]
 shell = """
-mkdir -p logs/ppanggolin/genome_roary 2>> {log}
-ppanggolin draw -f -p {input[0]} --tile_plot --nocloud --output {output[0]} 2>> {log}
-"""
+set -euo pipefail
+LOG="logs/ppanggolin/genome_roary/tile_plot_nocloud_{config.project}.log"
+OUT="data/processed/{config.project}/ppanggolin/genome_roary/tile_plot_nocloud"
+mkdir -p "$(dirname "$LOG")" "$(dirname "$OUT")"
+: >> "$LOG"
+trap 'rc=$?; if [ "$rc" -ne 0 ]; then rm -rf -- "$OUT"; fi' EXIT
+rm -rf -- "$OUT"
+[ -s "data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5" ] || { echo "ERROR: missing or empty pangenome input: data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5" >> "$LOG"; exit 1; }
+ppanggolin draw -f -p data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5 --tile_plot --nocloud --output "$OUT" 2>> "$LOG"
+[ -s "$OUT/tile_plot.html" ] || { echo "ERROR: ppanggolin draw --tile_plot --nocloud produced no tile_plot.html" >> "$LOG"; exit 1; }"""
 [rules.environment]
 conda = "envs/ppanggolin.yaml"
 
@@ -1886,9 +2165,22 @@ output = ["data/processed/{config.project}/ppanggolin/genome_roary/spots_draw"]
 log = "logs/ppanggolin/genome_roary/draw_spots_{config.project}.log"
 tags = ["pangenome", "ppanggolin"]
 shell = """
-mkdir -p logs/ppanggolin/genome_roary 2>> {log}
-ppanggolin draw -f -p {input[0]} --spots all --output {output[0]} 2>> {log}
-"""
+set -euo pipefail
+LOG="logs/ppanggolin/genome_roary/draw_spots_{config.project}.log"
+OUT="data/processed/{config.project}/ppanggolin/genome_roary/spots_draw"
+mkdir -p "$(dirname "$LOG")" "$(dirname "$OUT")"
+: >> "$LOG"
+trap 'rc=$?; if [ "$rc" -ne 0 ]; then rm -rf -- "$OUT"; fi' EXIT
+rm -rf -- "$OUT"
+[ -s "data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5" ] || { echo "ERROR: missing or empty pangenome input: data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5" >> "$LOG"; exit 1; }
+ppanggolin draw -f -p data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5 --spots all --output "$OUT" 2>> "$LOG"
+found=0
+for f in "$OUT"/spot_*.html; do
+  [ -e "$f" ] || continue
+  [ -s "$f" ] || { echo "ERROR: empty spot figure: $f" >> "$LOG"; exit 1; }
+  found=1
+done
+[ "$found" -eq 1 ] || { echo "ERROR: ppanggolin draw --spots produced no spot_*.html" >> "$LOG"; exit 1; }"""
 [rules.environment]
 conda = "envs/ppanggolin.yaml"
 
@@ -1904,11 +2196,21 @@ output = ["data/processed/{config.project}/ppanggolin/genome_roary/gexf"]
 log = "logs/ppanggolin/genome_roary/gexf_{config.project}.log"
 tags = ["pangenome", "ppanggolin"]
 shell = """
-mkdir -p logs/ppanggolin/genome_roary 2>> {log}
-ppanggolin write -f -p {input[0]} --light_gexf --output {output[0]} 2>> {log}
-ppanggolin write -f -p {input[0]} --gexf --output {output[0]} 2>> {log}
-ppanggolin write -f -p {input[0]} --json --output {output[0]} 2>> {log}
-"""
+set -euo pipefail
+LOG="logs/ppanggolin/genome_roary/gexf_{config.project}.log"
+OUT="data/processed/{config.project}/ppanggolin/genome_roary/gexf"
+mkdir -p "$(dirname "$LOG")" "$(dirname "$OUT")"
+: >> "$LOG"
+trap 'rc=$?; if [ "$rc" -ne 0 ]; then rm -rf -- "$OUT"; fi' EXIT
+rm -rf -- "$OUT"
+[ -s "data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5" ] || { echo "ERROR: missing or empty pangenome input: data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5" >> "$LOG"; exit 1; }
+ppanggolin write -f -p data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5 --light_gexf --output "$OUT" 2>> "$LOG"
+ppanggolin write -f -p data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5 --gexf --output "$OUT" 2>> "$LOG"
+ppanggolin write -f -p data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5 --json --output "$OUT" 2>> "$LOG"
+for f in pangenomeGraph.gexf pangenomeGraph.json; do
+  [ -s "$OUT/$f" ] || { echo "ERROR: ppanggolin write gexf chain produced no $f" >> "$LOG"; exit 1; }
+done
+grep -q '<gexf' "$OUT/pangenomeGraph.gexf" || { echo "ERROR: pangenomeGraph.gexf is not a gexf document" >> "$LOG"; exit 1; }"""
 [rules.environment]
 conda = "envs/ppanggolin.yaml"
 
@@ -1924,10 +2226,21 @@ output = ["data/processed/{config.project}/ppanggolin/genome_roary/gene_pres_abs
 log = "logs/ppanggolin/genome_roary/gene_pres_abs_{config.project}.log"
 tags = ["pangenome", "ppanggolin"]
 shell = """
-mkdir -p logs/ppanggolin/genome_roary 2>> {log}
-ppanggolin write -f -p {input[0]} --Rtab --output {output[0]} 2>> {log}
-ppanggolin write -f -p {input[0]} --csv --output {output[0]} 2>> {log}
-"""
+set -euo pipefail
+LOG="logs/ppanggolin/genome_roary/gene_pres_abs_{config.project}.log"
+OUT="data/processed/{config.project}/ppanggolin/genome_roary/gene_pres_abs"
+mkdir -p "$(dirname "$LOG")" "$(dirname "$OUT")"
+: >> "$LOG"
+trap 'rc=$?; if [ "$rc" -ne 0 ]; then rm -rf -- "$OUT"; fi' EXIT
+rm -rf -- "$OUT"
+[ -s "data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5" ] || { echo "ERROR: missing or empty pangenome input: data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5" >> "$LOG"; exit 1; }
+ppanggolin write -f -p data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5 --Rtab --output "$OUT" 2>> "$LOG"
+ppanggolin write -f -p data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5 --csv --output "$OUT" 2>> "$LOG"
+for f in gene_presence_absence.Rtab matrix.csv; do
+  [ -s "$OUT/$f" ] || { echo "ERROR: ppanggolin write gene presence/absence chain produced no $f" >> "$LOG"; exit 1; }
+done
+grep -q '^Gene' "$OUT/gene_presence_absence.Rtab" || { echo "ERROR: gene_presence_absence.Rtab missing expected header" >> "$LOG"; exit 1; }
+grep -q '^"Gene"' "$OUT/matrix.csv" || { echo "ERROR: matrix.csv missing expected header" >> "$LOG"; exit 1; }"""
 [rules.environment]
 conda = "envs/ppanggolin.yaml"
 
@@ -1943,9 +2256,22 @@ output = ["data/processed/{config.project}/ppanggolin/genome_roary/partitions"]
 log = "logs/ppanggolin/genome_roary/partitions_{config.project}.log"
 tags = ["pangenome", "ppanggolin"]
 shell = """
-mkdir -p logs/ppanggolin/genome_roary 2>> {log}
-ppanggolin write -f -p {input[0]} --partitions --output $(dirname {input[0]}) 2>> {log}
-"""
+set -euo pipefail
+LOG="logs/ppanggolin/genome_roary/partitions_{config.project}.log"
+OUT="data/processed/{config.project}/ppanggolin/genome_roary/partitions"
+mkdir -p "$(dirname "$LOG")" "$(dirname "$OUT")"
+: >> "$LOG"
+trap 'rc=$?; if [ "$rc" -ne 0 ]; then rm -rf -- "$OUT"; fi' EXIT
+rm -rf -- "$OUT"
+[ -s "data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5" ] || { echo "ERROR: missing or empty pangenome input: data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5" >> "$LOG"; exit 1; }
+ppanggolin write -f -p data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5 --partitions --output $(dirname data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5) 2>> "$LOG"
+for f in undefined soft_core exact_core exact_accessory soft_accessory persistent shell cloud; do
+  [ -f "$OUT/$f.txt" ] || { echo "ERROR: ppanggolin write --partitions produced no $f.txt" >> "$LOG"; exit 1; }
+done
+if ! grep -q . "$OUT"/*.txt; then
+  echo "ERROR: ppanggolin write --partitions wrote only empty partition tables" >> "$LOG"
+  exit 1
+fi"""
 [rules.environment]
 conda = "envs/ppanggolin.yaml"
 
@@ -1961,9 +2287,23 @@ output = ["data/processed/{config.project}/ppanggolin/genome_roary/projection"]
 log = "logs/ppanggolin/genome_roary/projection_{config.project}.log"
 tags = ["pangenome", "ppanggolin"]
 shell = """
-mkdir -p logs/ppanggolin/genome_roary 2>> {log}
-ppanggolin write -f -p {input[0]} --projection --output $(dirname {input[0]}) 2>> {log}
-"""
+set -euo pipefail
+LOG="logs/ppanggolin/genome_roary/projection_{config.project}.log"
+OUT="data/processed/{config.project}/ppanggolin/genome_roary/projection"
+mkdir -p "$(dirname "$LOG")" "$(dirname "$OUT")"
+: >> "$LOG"
+trap 'rc=$?; if [ "$rc" -ne 0 ]; then rm -rf -- "$OUT"; fi' EXIT
+rm -rf -- "$OUT"
+[ -s "data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5" ] || { echo "ERROR: missing or empty pangenome input: data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5" >> "$LOG"; exit 1; }
+ppanggolin write -f -p data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5 --projection --output $(dirname data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5) 2>> "$LOG"
+found=0
+for f in "$OUT"/*.tsv; do
+  [ -e "$f" ] || continue
+  [ -s "$f" ] || { echo "ERROR: empty projection table: $f" >> "$LOG"; exit 1; }
+  grep -q '^gene' "$f" || { echo "ERROR: projection table missing expected header: $f" >> "$LOG"; exit 1; }
+  found=1
+done
+[ "$found" -eq 1 ] || { echo "ERROR: ppanggolin write --projection produced no projection tables" >> "$LOG"; exit 1; }"""
 [rules.environment]
 conda = "envs/ppanggolin.yaml"
 
@@ -1979,9 +2319,16 @@ output = ["data/processed/{config.project}/ppanggolin/genome_roary/families"]
 log = "logs/ppanggolin/genome_roary/families_{config.project}.log"
 tags = ["pangenome", "ppanggolin"]
 shell = """
-mkdir -p logs/ppanggolin/genome_roary 2>> {log}
-ppanggolin write -f -p {input[0]} --families_tsv --output {output[0]} 2>> {log}
-"""
+set -euo pipefail
+LOG="logs/ppanggolin/genome_roary/families_{config.project}.log"
+OUT="data/processed/{config.project}/ppanggolin/genome_roary/families"
+mkdir -p "$(dirname "$LOG")" "$(dirname "$OUT")"
+: >> "$LOG"
+trap 'rc=$?; if [ "$rc" -ne 0 ]; then rm -rf -- "$OUT"; fi' EXIT
+rm -rf -- "$OUT"
+[ -s "data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5" ] || { echo "ERROR: missing or empty pangenome input: data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5" >> "$LOG"; exit 1; }
+ppanggolin write -f -p data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5 --families_tsv --output "$OUT" 2>> "$LOG"
+[ -s "$OUT/gene_families.tsv" ] || { echo "ERROR: ppanggolin write --families_tsv produced no gene_families.tsv" >> "$LOG"; exit 1; }"""
 [rules.environment]
 conda = "envs/ppanggolin.yaml"
 
@@ -1997,9 +2344,18 @@ output = ["data/processed/{config.project}/ppanggolin/genome_roary/borders"]
 log = "logs/ppanggolin/genome_roary/borders_{config.project}.log"
 tags = ["pangenome", "ppanggolin"]
 shell = """
-mkdir -p logs/ppanggolin/genome_roary 2>> {log}
-ppanggolin write -f -p {input[0]} --borders --output {output[0]} 2>> {log}
-"""
+set -euo pipefail
+LOG="logs/ppanggolin/genome_roary/borders_{config.project}.log"
+OUT="data/processed/{config.project}/ppanggolin/genome_roary/borders"
+mkdir -p "$(dirname "$LOG")" "$(dirname "$OUT")"
+: >> "$LOG"
+trap 'rc=$?; if [ "$rc" -ne 0 ]; then rm -rf -- "$OUT"; fi' EXIT
+rm -rf -- "$OUT"
+[ -s "data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5" ] || { echo "ERROR: missing or empty pangenome input: data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5" >> "$LOG"; exit 1; }
+ppanggolin write -f -p data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5 --borders --output "$OUT" 2>> "$LOG"
+[ -s "$OUT/spot_borders.tsv" ] || { echo "ERROR: ppanggolin write --borders produced no spot_borders.tsv" >> "$LOG"; exit 1; }
+[ -f "$OUT/border_protein_genes.fasta" ] || { echo "ERROR: ppanggolin write --borders produced no border_protein_genes.fasta" >> "$LOG"; exit 1; }
+grep -q '^spot_id' "$OUT/spot_borders.tsv" || { echo "ERROR: spot_borders.tsv missing expected header" >> "$LOG"; exit 1; }"""
 [rules.environment]
 conda = "envs/ppanggolin.yaml"
 
@@ -2015,9 +2371,21 @@ output = ["data/processed/{config.project}/ppanggolin/genome_roary/modules"]
 log = "logs/ppanggolin/genome_roary/modules_{config.project}.log"
 tags = ["pangenome", "ppanggolin"]
 shell = """
-mkdir -p logs/ppanggolin/genome_roary 2>> {log}
-ppanggolin write -f -p {input[0]} --modules --output {output[0]} 2>> {log}
-"""
+set -euo pipefail
+LOG="logs/ppanggolin/genome_roary/modules_{config.project}.log"
+OUT="data/processed/{config.project}/ppanggolin/genome_roary/modules"
+mkdir -p "$(dirname "$LOG")" "$(dirname "$OUT")"
+: >> "$LOG"
+trap 'rc=$?; if [ "$rc" -ne 0 ]; then rm -rf -- "$OUT"; fi' EXIT
+rm -rf -- "$OUT"
+[ -s "data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5" ] || { echo "ERROR: missing or empty pangenome input: data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5" >> "$LOG"; exit 1; }
+ppanggolin write -f -p data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5 --modules --output "$OUT" 2>> "$LOG"
+for f in modules_summary.tsv functional_modules.tsv modules_in_organisms.tsv; do
+  [ -s "$OUT/$f" ] || { echo "ERROR: ppanggolin write --modules produced no $f" >> "$LOG"; exit 1; }
+done
+grep -q '^module_id' "$OUT/modules_summary.tsv" || { echo "ERROR: modules_summary.tsv missing expected header" >> "$LOG"; exit 1; }
+grep -q '^module_id' "$OUT/functional_modules.tsv" || { echo "ERROR: functional_modules.tsv missing expected header" >> "$LOG"; exit 1; }
+grep -q '^module_id' "$OUT/modules_in_organisms.tsv" || { echo "ERROR: modules_in_organisms.tsv missing expected header" >> "$LOG"; exit 1; }"""
 [rules.environment]
 conda = "envs/ppanggolin.yaml"
 
@@ -2033,9 +2401,20 @@ output = ["data/processed/{config.project}/ppanggolin/genome_roary/spot_modules"
 log = "logs/ppanggolin/genome_roary/spot_modules_{config.project}.log"
 tags = ["pangenome", "ppanggolin"]
 shell = """
-mkdir -p logs/ppanggolin/genome_roary 2>> {log}
-ppanggolin write -f -p {input[0]} --spot_modules --output {output[0]} 2>> {log}
-"""
+set -euo pipefail
+LOG="logs/ppanggolin/genome_roary/spot_modules_{config.project}.log"
+OUT="data/processed/{config.project}/ppanggolin/genome_roary/spot_modules"
+mkdir -p "$(dirname "$LOG")" "$(dirname "$OUT")"
+: >> "$LOG"
+trap 'rc=$?; if [ "$rc" -ne 0 ]; then rm -rf -- "$OUT"; fi' EXIT
+rm -rf -- "$OUT"
+[ -s "data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5" ] || { echo "ERROR: missing or empty pangenome input: data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5" >> "$LOG"; exit 1; }
+ppanggolin write -f -p data/processed/{config.project}/ppanggolin/genome_roary/pangenome.h5 --spot_modules --output "$OUT" 2>> "$LOG"
+for f in modules_spots.tsv modules_RGP_lists.tsv; do
+  [ -s "$OUT/$f" ] || { echo "ERROR: ppanggolin write --spot_modules produced no $f" >> "$LOG"; exit 1; }
+done
+grep -q '^module_id' "$OUT/modules_spots.tsv" || { echo "ERROR: modules_spots.tsv missing expected header" >> "$LOG"; exit 1; }
+grep -q '^representative_RGP' "$OUT/modules_RGP_lists.tsv" || { echo "ERROR: modules_RGP_lists.tsv missing expected header" >> "$LOG"; exit 1; }"""
 [rules.environment]
 conda = "envs/ppanggolin.yaml"
 
